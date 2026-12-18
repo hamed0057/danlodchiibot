@@ -457,28 +457,47 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
                 p.unlink()
 
     async def test_09_backup_and_restore(self):
-        """Test backup zip creation and restoration."""
-        from bot.services.backup import create_backup_zip, restore_backup_zip, BACKUP_DIR
+        """Test backup zip creation and restoration in an isolated temp directory."""
+        import sqlite3
+        import tempfile
         import zipfile
+        import bot.services.backup as backup_mod
 
-        zip_path = create_backup_zip()
-        self.assertTrue(zip_path.exists())
-        self.assertTrue(zip_path.stat().st_size > 0)
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp_dir = Path(tmp_str)
+            orig_data_dir = settings.DATA_DIR
+            orig_cookies_dir = settings.COOKIES_DIR
+            orig_backup_dir = backup_mod.BACKUP_DIR
 
-        # Verify zip contents
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            names = zf.namelist()
-            self.assertIn("metadata.json", names)
-            self.assertTrue("bot.db" in names or any("cookies" in n for n in names))
+            settings.DATA_DIR = tmp_dir
+            settings.COOKIES_DIR = tmp_dir / "cookies"
+            settings.COOKIES_DIR.mkdir(parents=True, exist_ok=True)
+            backup_mod.BACKUP_DIR = tmp_dir / "backups"
 
-        # Test restore
-        ok, msg = restore_backup_zip(zip_path)
-        self.assertTrue(ok)
-        self.assertIn("موفقیت", msg)
+            try:
+                # Seed a minimal valid SQLite database with a users table
+                sample_db = tmp_dir / "bot.db"
+                with sqlite3.connect(str(sample_db)) as conn:
+                    conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, telegram_id INTEGER)")
+                    conn.execute("INSERT INTO users (telegram_id) VALUES (123456)")
+                    conn.commit()
 
-        # Cleanup zip
-        if zip_path.exists():
-            zip_path.unlink()
+                zip_path = backup_mod.create_backup_zip()
+                self.assertTrue(zip_path.exists())
+                self.assertTrue(zip_path.stat().st_size > 0)
+
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    names = zf.namelist()
+                    self.assertIn("metadata.json", names)
+                    self.assertIn("bot.db", names)
+
+                ok, msg = backup_mod.restore_backup_zip(zip_path)
+                self.assertTrue(ok, msg)
+                self.assertIn("موفقیت", msg)
+            finally:
+                settings.DATA_DIR = orig_data_dir
+                settings.COOKIES_DIR = orig_cookies_dir
+                backup_mod.BACKUP_DIR = orig_backup_dir
 
     async def test_10_categorized_downloads_and_summary(self):
         """Test categorized download queries and CSV export retrieval."""
