@@ -26,14 +26,14 @@ def ikb_btn(text: str, style: Optional[str] = None, **kwargs) -> InlineKeyboardB
 
 
 def get_main_keyboard(is_admin: bool = False) -> ReplyKeyboardMarkup:
-    """Redesigned, uncluttered, color-coded main menu for multi-platform downloading."""
+    """Clean, mobile-friendly, tastefully colored main menu with zero clipped labels."""
     kb = [
         [
-            kb_btn("🌐 پلتفرم‌ها و دانلود سریع", style="primary"),
-            kb_btn("📸 استوری و هایلایت", style="primary"),
+            kb_btn("🌐 پلتفرم‌ها", style="primary"),
+            kb_btn("📸 ابزار اینستا"),
         ],
         [
-            kb_btn("👤 حساب من و سهمیه", style="success"),
+            kb_btn("👤 حساب من", style="success"),
             kb_btn("⚙️ تنظیمات"),
         ],
         [
@@ -47,20 +47,19 @@ def get_main_keyboard(is_admin: bool = False) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=kb,
         resize_keyboard=True,
-        input_field_placeholder="لینک اینستا، تیک‌تاک، اسپاتیفای، پینترست، ساندکلود یا ردیت را بفرستید..."
+        input_field_placeholder="لینک یا @آیدی بفرستید..."
     )
 
 
 def get_welcome_inline_keyboard(bot_username: str) -> InlineKeyboardMarkup:
-    """Clean colored quick-action bar attached directly to /start message."""
+    """Sleek, unclipped colored inline action bar attached directly to the /start hero card."""
     rows = [
         [
-            ikb_btn("🌐 لیست پلتفرم‌ها و نمونه‌ها", callback_data="show_platforms", style="primary"),
-            ikb_btn("🔎 جستجوی اینلاین", switch_inline_query_current_chat="", style="success"),
+            ikb_btn("🔎 جستجوی آهنگ و لینک (اینلاین)", switch_inline_query_current_chat="", style="primary"),
         ],
         [
-            ikb_btn("📸 ابزارهای اینستاگرام (استوری/هایلایت)", callback_data="open_ig_tools"),
-            ikb_btn("🎁 افزایش سهمیه رایگان", callback_data="acc_referral", style="success"),
+            ikb_btn("🌐 نمونه لینک‌ها", callback_data="show_platforms"),
+            ikb_btn("🎁 سهمیه رایگان", callback_data="acc_referral", style="success"),
         ],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -71,16 +70,16 @@ def get_platforms_keyboard(active_tab: str = "all") -> InlineKeyboardMarkup:
     def _tab(key: str, label: str) -> InlineKeyboardButton:
         is_active = (active_tab == key)
         return ikb_btn(
-            f"• {label}" if is_active else label,
+            f"✓ {label}" if is_active else label,
             callback_data=f"plat_tab:{key}",
             style="primary" if is_active else None
         )
 
     rows = [
-        [_tab("instagram", "📸 اینستاگرام"), _tab("tiktok", "🎵 تیک‌تاک"), _tab("spotify", "🎧 اسپاتیفای")],
-        [_tab("pinterest", "📌 پینترست"), _tab("soundcloud", "☁️ ساندکلود"), _tab("reddit", "👽 ردیت")],
+        [_tab("instagram", "اینستاگرام"), _tab("tiktok", "تیک‌تاک"), _tab("spotify", "اسپاتیفای")],
+        [_tab("pinterest", "پینترست"), _tab("soundcloud", "ساندکلود"), _tab("reddit", "ردیت")],
         [
-            ikb_btn("🔎 تست حالت اینلاین (جستجوی آهنگ و لینک)", switch_inline_query_current_chat="", style="success"),
+            ikb_btn("🔎 جستجوی اینلاین موزیک و لینک", switch_inline_query_current_chat="", style="success"),
         ],
         [
             ikb_btn("📋 نمای کلی همه پلتفرم‌ها", callback_data="plat_tab:all", style="primary" if active_tab == "all" else None),
@@ -90,15 +89,15 @@ def get_platforms_keyboard(active_tab: str = "all") -> InlineKeyboardMarkup:
 
 
 def get_ig_tools_keyboard() -> InlineKeyboardMarkup:
-    """Clean colored hub for Instagram-specific tools (Stories, Highlights, HD Profile, StoryCheck)."""
+    """Clean colored hub for Instagram-specific tools (short labels, zero clipping)."""
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            ikb_btn("📸 مشاهده استوری مخفی", callback_data="ig_tool:story", style="primary"),
-            ikb_btn("🌟 دانلود هایلایت‌ها", callback_data="ig_tool:highlight", style="primary"),
+            ikb_btn("📸 استوری مخفی", callback_data="ig_tool:story", style="primary"),
+            ikb_btn("🌟 هایلایت‌ها", callback_data="ig_tool:highlight", style="primary"),
         ],
         [
-            ikb_btn("👤 عکس پروفایل HD", callback_data="ig_tool:profile", style="success"),
-            ikb_btn("👀 استوریچک (اعلان خودکار)", callback_data="ig_tool:monitor", style="success"),
+            ikb_btn("👤 پروفایل HD", callback_data="ig_tool:profile", style="success"),
+            ikb_btn("👀 استوریچک", callback_data="ig_tool:monitor"),
         ],
     ])
 
@@ -106,7 +105,7 @@ def get_ig_tools_keyboard() -> InlineKeyboardMarkup:
 def get_admin_reply_keyboard() -> ReplyKeyboardMarkup:
     """Dedicated color-coded persistent reply keyboard for bot administrators."""
     kb = [
-        [kb_btn("👑 پنل مدیریت", style="primary"), kb_btn("📊 داشبورد و آمار", style="primary")],
+        [kb_btn("👑 پنل مدیریت", style="primary"), kb_btn("📊 داشبورد و آمار")],
         [kb_btn("👥 مدیریت کاربران"), kb_btn("📢 ارسال همگانی", style="success")],
         [kb_btn("📢 کانال‌های اجباری"), kb_btn("💬 تیکت‌های پشتیبانی")],
         [kb_btn("🍪 اکانت‌ها و کوکی‌ها"), kb_btn("⚙️ تنظیمات سهمیه")],
@@ -120,14 +119,14 @@ def get_account_menu_keyboard() -> InlineKeyboardMarkup:
     """Color-coded inline sub-menu keyboard under My Account."""
     kb = [
         [
-            ikb_btn("🎁 دعوت دوستان (افزایش دائمی سهمیه)", callback_data="acc_referral", style="success")
+            ikb_btn("🎁 دعوت دوستان (+سهمیه دائمی)", callback_data="acc_referral", style="success")
         ],
         [
-            ikb_btn("⚙️ تنظیمات دانلود", callback_data="open_user_settings", style="primary"),
-            ikb_btn("📚 تاریخچه دانلودها", callback_data="acc_history", style="primary")
+            ikb_btn("⚙️ تنظیمات", callback_data="open_user_settings"),
+            ikb_btn("📚 تاریخچه", callback_data="acc_history")
         ],
         [
-            ikb_btn("🔄 بروزرسانی حساب", callback_data="acc_refresh")
+            ikb_btn("🔄 بروزرسانی حساب", callback_data="acc_refresh", style="primary")
         ]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
@@ -144,11 +143,11 @@ def get_referral_keyboard(bot_username: str, user_id: int, show_back: bool = Tru
     share_url = f"https://t.me/share/url?url={urllib.parse.quote(ref_link)}&text={urllib.parse.quote(share_text)}"
 
     kb = [
-        [ikb_btn("📤 اشتراک‌گذاری لینک دعوت با دوستان", url=share_url, style="success")],
+        [ikb_btn("📤 اشتراک‌گذاری لینک دعوت", url=share_url, style="success")],
         [ikb_btn("🔄 تازه‌سازی آمار دعوت", callback_data="refresh_referral", style="primary")]
     ]
     if show_back:
-        kb.append([ikb_btn("🔙 بازگشت به حساب کاربری", callback_data="acc_back")])
+        kb.append([ikb_btn("🔙 بازگشت به حساب", callback_data="acc_back")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -165,14 +164,14 @@ def get_quota_exceeded_keyboard(bot_username: str, user_id: int) -> InlineKeyboa
     kb = [
         [
             ikb_btn(
-                "🚀 ارسال لینک دعوت برای دوستان (+سهمیه دائمی)",
+                "🚀 ارسال لینک دعوت (+سهمیه دائمی)",
                 url=share_url,
                 style="success"
             )
         ],
         [
             ikb_btn(
-                "👤 مشاهده وضعیت حساب و سهمیه‌ها",
+                "👤 مشاهده حساب و سهمیه‌ها",
                 callback_data="acc_back",
                 style="primary"
             )
@@ -185,7 +184,7 @@ def get_force_join_keyboard(channels: List[MandatoryChannel]) -> InlineKeyboardM
     """Returns colored inline buttons for required sponsor channels + green verify button."""
     buttons = []
     for ch in channels:
-        btn_text = "📢 ورود و عضویت در کانال" if len(channels) == 1 else f"📢 عضویت در کانال: {ch.title}"
+        btn_text = "📢 عضویت در کانال حامی" if len(channels) == 1 else f"📢 عضویت در {ch.title}"
         buttons.append([
             ikb_btn(btn_text, url=ch.invite_link, style="primary")
         ])
@@ -200,31 +199,31 @@ def get_admin_main_keyboard() -> InlineKeyboardMarkup:
     kb = [
         [
             ikb_btn("📊 داشبورد لحظه‌ای", callback_data="admin_dashboard", style="primary"),
-            ikb_btn("📅 گزارش جامع روزانه", callback_data="admin_daily_report", style="primary")
+            ikb_btn("📅 گزارش روزانه", callback_data="admin_daily_report", style="primary")
         ],
         [
-            ikb_btn("👥 مدیریت کاربران", callback_data="admin_users"),
-            ikb_btn("🏢 مدیریت گروه‌ها", callback_data="admin_groups")
+            ikb_btn("👥 کاربران", callback_data="admin_users"),
+            ikb_btn("🏢 گروه‌ها", callback_data="admin_groups")
         ],
         [
-            ikb_btn("🛡 معافیت‌های ۵۰۰ کانال", callback_data="admin_exemptions"),
-            ikb_btn("🍪 اکانت‌ها و کوکی‌ها", callback_data="admin_cookies")
+            ikb_btn("🛡 معافیت ۵۰۰ کانال", callback_data="admin_exemptions"),
+            ikb_btn("🍪 کوکی‌ها", callback_data="admin_cookies")
         ],
         [
-            ikb_btn("📢 ارسال همگانی هدفمند", callback_data="admin_broadcast", style="success"),
-            ikb_btn("📢 کانال‌های اجباری", callback_data="admin_channels")
+            ikb_btn("📢 ارسال همگانی", callback_data="admin_broadcast", style="success"),
+            ikb_btn("📢 کانال اجباری", callback_data="admin_channels")
         ],
         [
-            ikb_btn("⚙️ تنظیمات سهمیه و دانلود", callback_data="admin_quota_settings"),
-            ikb_btn("🎬 تنظیمات استوری", callback_data="admin_story_settings")
+            ikb_btn("⚙️ تنظیم سهمیه", callback_data="admin_quota_settings"),
+            ikb_btn("🎬 تنظیم استوری", callback_data="admin_story_settings")
         ],
         [
-            ikb_btn("💬 تیکت‌های پشتیبانی", callback_data="admin_tickets"),
-            ikb_btn("📂 آرشیو دانلودها", callback_data="admin_downloads")
+            ikb_btn("💬 تیکت‌ها", callback_data="admin_tickets"),
+            ikb_btn("📂 آرشیو دانلود", callback_data="admin_downloads")
         ],
         [
-            ikb_btn("📦 پشتیبان‌گیری و بازیابی", callback_data="admin_backup", style="success"),
-            ikb_btn("🖥️ مانیتورینگ سرور", callback_data="admin_monitoring")
+            ikb_btn("📦 بکاپ و بازیابی", callback_data="admin_backup", style="success"),
+            ikb_btn("🖥️ وضعیت سرور", callback_data="admin_monitoring")
         ],
         [
             ikb_btn("❌ بستن پنل", callback_data="admin_close", style="danger")

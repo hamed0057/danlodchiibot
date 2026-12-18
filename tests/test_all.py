@@ -595,6 +595,27 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
         )
         self.assertGreater(s_feat, 0.85)
 
+        # Phonetic Finglish spelling variants match cleanly
+        s_finglish = _score_candidate(
+            "Googoosh - Man Amadeam 1978",
+            270,
+            "Man Amadeham",
+            "Googoosh",
+            268
+        )
+        self.assertGreater(s_finglish, 0.80)
+
+        # Artist mismatch rejected when require_artist=True
+        s_wrong_artist = _score_candidate(
+            "Andy - Shaghayegh",
+            0,
+            "Shaghayegh",
+            "Dariush",
+            280,
+            require_artist=True
+        )
+        self.assertEqual(s_wrong_artist, 0.0)
+
     async def test_12_multiplatform_detection_and_colored_ui(self):
         """Test smart auto-detection for all 6 platforms, colored buttons, and inline token store."""
         from bot.downloader.extractor import extract_supported_url, parse_supported_url

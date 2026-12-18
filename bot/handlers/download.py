@@ -104,8 +104,8 @@ async def handle_instagram_link(message: Message, bot: Bot, state: FSMContext = 
             elif not curr_state:
                 hint_kb = InlineKeyboardMarkup(inline_keyboard=[
                     [
-                        ikb_btn("🌐 مشاهده پلتفرم‌ها و نمونه‌ها", callback_data="show_platforms", style="primary"),
-                        ikb_btn("🔎 جستجوی آهنگ (اینلاین)", switch_inline_query_current_chat="", style="success"),
+                        ikb_btn("🌐 نمونه لینک‌ها", callback_data="show_platforms", style="primary"),
+                        ikb_btn("🔎 جستجوی آهنگ", switch_inline_query_current_chat="", style="success"),
                     ]
                 ])
                 await safe_reply(

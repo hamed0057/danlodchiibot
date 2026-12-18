@@ -154,23 +154,23 @@ async def cmd_start(message: Message, state: FSMContext):
         )
         return
 
-    welcome_text = get_start_message(safe_md(message.from_user.first_name or "دوست"))
+    safe_name = safe_md(message.from_user.first_name or "دوست")
     await safe_answer(
         message,
-        welcome_text,
+        f"👋 سلام **{safe_name}** عزیز! به **دانلودچی** خوش آمدید.",
         reply_markup=get_main_keyboard(),
         disable_web_page_preview=True
     )
     await safe_answer(
         message,
-        "⚡ **دسترسی سریع و هوشمند:**",
+        get_start_message(safe_name),
         reply_markup=get_welcome_inline_keyboard(settings.BOT_USERNAME),
         disable_web_page_preview=True
     )
 
 
 @router.message(Command("platforms"))
-@router.message(F.text.in_({"🌐 پلتفرم‌ها و دانلود سریع", "🎬 دانلود ریلز و پست"}))
+@router.message(F.text.in_({"🌐 پلتفرم‌ها", "🌐 پلتفرم‌ها و دانلود سریع", "🎬 دانلود ریلز و پست"}))
 async def btn_download_guide(message: Message, state: FSMContext):
     await state.clear()
     await safe_answer(
@@ -200,7 +200,7 @@ async def cb_platform_tab(callback: CallbackQuery):
     await callback.answer()
 
 
-@router.message(F.text == "📸 استوری و هایلایت")
+@router.message(F.text.in_({"📸 ابزار اینستا", "📸 استوری و هایلایت"}))
 async def btn_ig_tools_hub(message: Message, state: FSMContext):
     await state.clear()
     await safe_answer(
