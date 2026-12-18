@@ -18,6 +18,7 @@ from bot.queue.job import DownloadJob, JobStatus
 from bot.downloader.instagram import downloader, DownloadResult
 from bot.downloader.account_pool import account_pool
 from bot.downloader.audio import extract_audio_from_video
+from bot.utils.keyboards import ikb_btn
 from bot.utils.telegram_helpers import safe_chat_action, strip_md
 
 logger = logging.getLogger(__name__)
@@ -151,7 +152,7 @@ class DownloadQueueManager:
                 base = f"story:{job.shortcode}"
             else:
                 base = None  # Don't cache live story feeds (they change constantly)
-        elif job.content_type in ('reel', 'post', 'tv', 'spotify'):
+        elif job.content_type in ('reel', 'post', 'tv', 'spotify', 'music', 'tiktok', 'pinterest', 'soundcloud', 'reddit'):
             base = f"{job.content_type}:{job.shortcode}" if job.shortcode else job.url
         else:
             base = job.shortcode or job.url
@@ -242,13 +243,23 @@ class DownloadQueueManager:
                         is_primary_downloader = True
 
 
-        # 2. Show native Telegram chat action & clean status update
-        action = (
-            "upload_audio" if job.content_type == "spotify"
-            else ("upload_photo" if job.content_type == "profile" else "upload_video")
-        )
+        # 2. Show native Telegram chat action & smart platform-aware status update
+        if job.content_type in ("spotify", "soundcloud", "music"):
+            action = "upload_audio"
+        elif job.content_type in ("profile", "pinterest"):
+            action = "upload_photo"
+        else:
+            action = "upload_video"
         await safe_chat_action(self.bot, job.chat_id, action)
-        source_label = "اسپاتیفای" if job.content_type == "spotify" else "اینستاگرام"
+        source_labels = {
+            "spotify": "اسپاتیفای",
+            "music": "سرویس موزیک",
+            "tiktok": "تیک‌تاک",
+            "pinterest": "پینترست",
+            "soundcloud": "ساندکلود",
+            "reddit": "ردیت",
+        }
+        source_label = source_labels.get(job.content_type, "اینستاگرام")
         if job.retries > 0:
             await self._update_job_status(
                 job,
@@ -270,7 +281,7 @@ class DownloadQueueManager:
             )
         except asyncio.TimeoutError:
             logger.warning(f"Job {job.job_id} timed out after {settings.DOWNLOAD_TIMEOUT_SECONDS}s")
-            await self._handle_job_failure(job, "زمان دانلود بیش از حد مجاز طول کشید. اینستاگرام ممکن است کند باشد.")
+            await self._handle_job_failure(job, f"زمان دانلود از {source_label} بیش از حد مجاز طول کشید. لطفاً دوباره تلاش کنید.")
             return
         except Exception as e:
             logger.error(f"Download exception on {job.job_id}: {e}")
@@ -377,24 +388,25 @@ class DownloadQueueManager:
         rows = []
         if has_audio:
             rows.append([
-                InlineKeyboardButton(
+                ikb_btn(
                     text="🎵 دریافت صدای ویدیو (MP3)",
-                    callback_data=f"get_audio:{job.download_db_id or target_shortcode or job.shortcode or job.job_id}"
+                    callback_data=f"get_audio:{job.download_db_id or target_shortcode or job.shortcode or job.job_id}",
+                    style="primary"
                 )
             ])
 
         action_row = []
         if has_caption:
             action_row.append(
-                InlineKeyboardButton(
-                    text="📝 دریافت متن کپشن",
+                ikb_btn(
+                    text="📝 کپی کپشن",
                     callback_data=f"get_caption:{job.download_db_id}"
                 )
             )
         if not is_file:
             action_row.append(
-                InlineKeyboardButton(
-                    text="📁 دریافت به صورت فایل",
+                ikb_btn(
+                    text="📁 کیفیت اصلی (فایل)",
                     callback_data=f"send_as_doc:{job.download_db_id}"
                 )
             )
@@ -403,19 +415,22 @@ class DownloadQueueManager:
 
         if job.content_type == 'profile' and job.shortcode and account_pool.has_connected_account():
             rows.append([
-                InlineKeyboardButton(
+                ikb_btn(
                     text="📸 استوری‌های فعال",
-                    callback_data=f"get_stories:{job.shortcode}"
+                    callback_data=f"get_stories:{job.shortcode}",
+                    style="primary"
                 ),
-                InlineKeyboardButton(
+                ikb_btn(
                     text="🌟 هایلایت‌ها",
-                    callback_data=f"show_hl:{job.shortcode}"
+                    callback_data=f"show_hl:{job.shortcode}",
+                    style="primary"
                 )
             ])
             rows.append([
-                InlineKeyboardButton(
+                ikb_btn(
                     text="👀 استوریچک پیج",
-                    callback_data=f"monitor_page:{job.shortcode}"
+                    callback_data=f"monitor_page:{job.shortcode}",
+                    style="success"
                 )
             ])
 
@@ -423,12 +438,13 @@ class DownloadQueueManager:
         bot_username = settings.BOT_USERNAME
         if bot_username:
             ref_link = f"https://t.me/{bot_username}?start=ref_{job.user_id}"
-            share_text = "دانلود آسان، سریع و بدون محدودیت از اینستاگرام با ربات دانلودچی 🚀"
+            share_text = "دانلود هوشمند و رایگان از اینستاگرام، تیک‌تاک، اسپاتیفای، پینترست، ساندکلود و ردیت با ربات دانلودچی 🚀"
             share_url = f"https://t.me/share/url?url={ref_link}&text={urllib.parse.quote(share_text)}"
             rows.append([
-                InlineKeyboardButton(
-                    text="🚀 ارسال برای دوستان (Share)",
-                    url=share_url
+                ikb_btn(
+                    text="🚀 اشتراک‌گذاری با دوستان",
+                    url=share_url,
+                    style="success"
                 )
             ])
 
@@ -446,8 +462,8 @@ class DownloadQueueManager:
             fmt = getattr(job, 'media_format', 'video')
             send_as_file = getattr(job, 'send_as_file', False)
 
-            # Standalone audio item (e.g. Spotify track)
-            if job.content_type == 'spotify' or (len(media_items) == 1 and media_items[0].get('type') == 'audio'):
+            # Standalone audio item (Spotify, SoundCloud, inline music)
+            if job.content_type in ('spotify', 'soundcloud', 'music') or (len(media_items) == 1 and media_items[0].get('type') == 'audio'):
                 it = media_items[0]
                 f_id = it.get('file_id') or cached.audio_file_id
                 if f_id:
@@ -455,7 +471,7 @@ class DownloadQueueManager:
                     await self.bot.send_audio(
                         chat_id=job.chat_id,
                         audio=f_id,
-                        title=it.get('title') or "Spotify Audio",
+                        title=it.get('title') or "Music Audio",
                         performer=it.get('performer') or _audio_performer(),
                         caption=caption,
                         reply_markup=kb,
@@ -511,7 +527,7 @@ class DownloadQueueManager:
                 it = video_items[0]
                 f_id = it.get('file_id')
                 is_doc = send_as_file or (it.get('type') == 'document')
-                has_audio = bool(cached.audio_file_id and fmt == 'video' and it.get('type') == 'video')
+                has_audio = bool(fmt == 'video' and it.get('type') == 'video')
                 kb = self._build_media_keyboard(job, has_audio=has_audio, has_caption=has_caption, is_file=is_doc, target_shortcode=job.shortcode)
 
                 if is_doc:
@@ -636,8 +652,8 @@ class DownloadQueueManager:
             msg = await self.bot.send_audio(
                 chat_id=job.chat_id,
                 audio=audio_file,
-                title="Instagram Audio",
-                performer="دانلودچی | @danlodchiibot",
+                title="صدای ویدیو",
+                performer=_audio_performer(),
                 caption=caption,
                 parse_mode=None
             )
@@ -672,8 +688,7 @@ class DownloadQueueManager:
         # Video or Both
         if it.media_type == 'video':
             video_file = FSInputFile(it.file_path, filename=it.file_name)
-            has_video_audio = bool(it.audio_path and it.audio_path.exists())
-            kb = self._build_media_keyboard(job, has_audio=has_video_audio, has_caption=has_caption, is_file=False, target_shortcode=job.shortcode)
+            kb = self._build_media_keyboard(job, has_audio=True, has_caption=has_caption, is_file=False, target_shortcode=job.shortcode)
             msg = await self.bot.send_video(
                 chat_id=job.chat_id,
                 video=video_file,
@@ -795,7 +810,8 @@ class DownloadQueueManager:
                 specific_keywords = (
                     "پروفایل", "کوکی", "اکانت", "صدا", "محدود", "استوری",
                     "هایلایت", "خصوصی", "یافت نشد", "حجم", "زمان دانلود",
-                    "اسپاتیفای", "تک‌آهنگ", "آهنگ"
+                    "اسپاتیفای", "تک‌آهنگ", "آهنگ", "تیک‌تاک", "پینترست",
+                    "ساندکلود", "ردیت", "نامعتبر"
                 )
                 if error_text and any(kw in error_text for kw in specific_keywords):
                     clean_err = strip_md(error_text)

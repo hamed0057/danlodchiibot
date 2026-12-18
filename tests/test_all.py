@@ -595,6 +595,59 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
         )
         self.assertGreater(s_feat, 0.85)
 
+    async def test_12_multiplatform_detection_and_colored_ui(self):
+        """Test smart auto-detection for all 6 platforms, colored buttons, and inline token store."""
+        from bot.downloader.extractor import extract_supported_url, parse_supported_url
+        from bot.utils.keyboards import (
+            get_main_keyboard, get_welcome_inline_keyboard,
+            get_platforms_keyboard, get_admin_main_keyboard, _HAS_IKB_STYLE
+        )
+        from bot.handlers.inline import register_inline_url, resolve_inline_token
+
+        cases = [
+            ("https://www.instagram.com/reel/DcoCDxTIqfV/", "reel", "DcoCDxTIqfV"),
+            ("https://open.spotify.com/track/3wrXeiq1GpagaHBDBDXnTD?si=1", "spotify", "3wrXeiq1GpagaHBDBDXnTD"),
+            ("https://www.tiktok.com/@kmlivingtexas/video/7713318587926105375", "tiktok", "7713318587926105375"),
+            ("https://vm.tiktok.com/ZM8AbCdEf/", "tiktok", "ZM8AbCdEf"),
+            ("https://www.pinterest.com/pin/142567144449189274/", "pinterest", "142567144449189274"),
+            ("https://pin.it/4aBcDeF", "pinterest", "4aBcDeF"),
+            ("https://soundcloud.com/jabeja/shadmehr-aghili-taghdir", "soundcloud", None),
+            ("https://soundcloud.com/artist/sets/my-playlist", "soundcloud_collection", None),
+            ("https://on.soundcloud.com/AbCd123", "soundcloud", "s_AbCd123"),
+            ("https://www.reddit.com/r/nextfuckinglevel/comments/1yn8tzh/title/", "reddit", "1yn8tzh"),
+            ("https://www.reddit.com/r/aww/s/AbCdEf1234", "reddit", "s_AbCdEf1234"),
+            ("https://redd.it/1yn9b8e", "reddit", "1yn9b8e"),
+            ("music:1440857781", "music", "1440857781"),
+            ("@natgeo", "profile", "natgeo"),
+        ]
+        for raw, exp_type, exp_id in cases:
+            ext = extract_supported_url(f"look: {raw}" if raw.startswith("http") else raw)
+            self.assertIsNotNone(ext, f"Failed extracting {raw}")
+            ct, sc = parse_supported_url(ext)
+            self.assertEqual(ct, exp_type, f"Wrong type for {raw}: got {ct}")
+            if exp_id is not None:
+                self.assertEqual(sc, exp_id, f"Wrong id for {raw}: got {sc}")
+
+        # Inline short-token store roundtrip
+        long_sc_url = "https://soundcloud.com/jabeja/shadmehr-aghili-taghdir?utm_source=clipboard&utm_medium=text"
+        tok = register_inline_url(long_sc_url)
+        self.assertEqual(len(tok), 12)
+        self.assertEqual(resolve_inline_token(tok), long_sc_url)
+
+        # Colored keyboards build cleanly with native Telegram Bot API styles
+        main_kb = get_main_keyboard()
+        welcome_kb = get_welcome_inline_keyboard("testbot")
+        plat_kb = get_platforms_keyboard("tiktok")
+        admin_kb = get_admin_main_keyboard()
+        self.assertGreaterEqual(len(main_kb.keyboard), 3)
+        self.assertGreaterEqual(len(welcome_kb.inline_keyboard), 2)
+        self.assertGreaterEqual(len(plat_kb.inline_keyboard), 4)
+        self.assertGreaterEqual(len(admin_kb.inline_keyboard), 7)
+        if _HAS_IKB_STYLE:
+            styles = [b.style for row in welcome_kb.inline_keyboard for b in row if getattr(b, "style", None)]
+            self.assertIn("primary", styles)
+            self.assertIn("success", styles)
+
 
 if __name__ == "__main__":
     unittest.main()

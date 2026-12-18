@@ -13,7 +13,7 @@ from bot.downloader.extractor import extract_instagram_url, parse_instagram_url,
 from bot.downloader.account_pool import account_pool
 from bot.downloader.instagram import NO_ACCOUNT_STORIES_MSG
 from bot.utils.messages import get_quota_exceeded_message
-from bot.utils.keyboards import get_quota_exceeded_keyboard
+from bot.utils.keyboards import get_quota_exceeded_keyboard, ikb_btn
 from bot.utils.telegram_helpers import safe_answer, safe_edit, safe_md
 
 router = Router(name="story_monitor_router")
@@ -61,19 +61,20 @@ async def _render_monitor_menu(user_id: int) -> tuple[str, InlineKeyboardMarkup]
             target = m.target_username
             lines.append(f"{idx}. @{target}")
             buttons.append([
-                InlineKeyboardButton(
+                ikb_btn(
                     text=f"❌ حذف @{target}",
-                    callback_data=f"unmonitor:{target}"
+                    callback_data=f"unmonitor:{target}",
+                    style="danger"
                 )
             ])
 
     if current_count < max_monitors:
         buttons.append([
-            InlineKeyboardButton(text="➕ ثبت پیج جدید", callback_data="add_monitor_prompt")
+            ikb_btn(text="➕ ثبت پیج جدید", callback_data="add_monitor_prompt", style="success")
         ])
 
     buttons.append([
-        InlineKeyboardButton(text="🔄 بروزرسانی", callback_data="refresh_monitors")
+        ikb_btn(text="🔄 بروزرسانی", callback_data="refresh_monitors", style="primary")
     ])
 
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)

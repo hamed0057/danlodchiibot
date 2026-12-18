@@ -9,6 +9,7 @@ from aiogram.types import (
 
 from bot.database.session import get_db_session
 from bot.database import crud
+from bot.utils.keyboards import ikb_btn
 from bot.utils.telegram_helpers import safe_reply, safe_edit
 
 logger = logging.getLogger(__name__)
@@ -28,26 +29,26 @@ def render_settings_view(user_settings: Dict[str, Any]) -> Tuple[str, InlineKeyb
     format_text = format_labels.get(default_format, "🎬 فقط ویدیو")
 
     send_as_text = "📁 فایل داکیومنت (کیفیت ۱۰۰٪ اصلی بدون افت کیفیت تلگرام)" if send_as_file else "🎥 معمولی (پلیر ویدیو و عکس تلگرام)"
-    caption_text = "✅ فعال (ارسال همراه با کپشن اینستاگرام)" if include_caption else "❌ غیرفعال (فایل خام بدون کپشن)"
+    caption_text = "✅ فعال (ارسال همراه با متن کپشن)" if include_caption else "❌ غیرفعال (فایل خام بدون کپشن)"
 
     msg = (
         "⚙️ **تنظیمات اختصاصی دانلود شما:**\n\n"
-        "در این بخش می‌توانید نحوه دریافت فایل‌ها، کیفیت و فرمت پیش‌فرض را به دلخواه خود تغییر دهید:\n\n"
+        "در این بخش می‌توانید نحوه دریافت فایل‌ها، کیفیت و فرمت پیش‌فرض را شخصی‌سازی کنید:\n\n"
         f"📁 **حالت ارسال رسانه‌ها:**\n└ {send_as_text}\n\n"
         f"📝 **ارسال متن کپشن همراه فایل:**\n└ {caption_text}\n\n"
-        f"🎬 **فرمت پیش‌فرض دانلود ریلز و پست:**\n└ {format_text}\n\n"
-        "👇 *برای تغییر هر گزینه، روی دکمه مربوطه در زیر کلیک کنید:*"
+        f"🎬 **فرمت پیش‌فرض دانلود ویدیوها:**\n└ {format_text}\n\n"
+        "👇 *برای تغییر هر گزینه، روی دکمه مربوطه بزنید:*"
     )
 
-    btn_file = "📁 حالت ارسال: 📁 فایل داکیومنت" if send_as_file else "📁 حالت ارسال: 🎥 مدیا معمولی"
-    btn_cap = "📝 کپشن فایل: ✅ فعال" if include_caption else "📝 کپشن فایل: ❌ غیرفعال"
-    btn_fmt = f"🎬 فرمت: {format_text}"
+    btn_file = "📁 حالت ارسال: فایل اصلی (بدون فشرده‌سازی)" if send_as_file else "🎥 حالت ارسال: مدیا معمولی"
+    btn_cap = "📝 کپشن همراه فایل: ✅ فعال" if include_caption else "📝 کپشن همراه فایل: ❌ غیرفعال"
+    btn_fmt = f"🎬 فرمت پیش‌فرض: {format_text}"
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=btn_file, callback_data="toggle_setting:send_as_file")],
-        [InlineKeyboardButton(text=btn_cap, callback_data="toggle_setting:include_caption")],
-        [InlineKeyboardButton(text=btn_fmt, callback_data="cycle_setting:default_format")],
-        [InlineKeyboardButton(text="🔄 بازنشانی به حالت پیش‌فرض", callback_data="reset_user_settings")]
+        [ikb_btn(text=btn_file, callback_data="toggle_setting:send_as_file", style="success" if send_as_file else "primary")],
+        [ikb_btn(text=btn_cap, callback_data="toggle_setting:include_caption", style="success" if include_caption else None)],
+        [ikb_btn(text=btn_fmt, callback_data="cycle_setting:default_format", style="primary")],
+        [ikb_btn(text="🔄 بازنشانی به حالت پیش‌فرض", callback_data="reset_user_settings", style="danger")]
     ])
     return msg, kb
 

@@ -331,12 +331,33 @@ class InstagramDownloader:
     # MAIN ENTRY POINT
     # ------------------------------------------------------------------
     async def download(self, url: str, target_story_ids: Optional[List[str]] = None) -> DownloadResult:
-        """Main entry point to download any supported media (Instagram or Spotify, cookieless-first)."""
+        """Main entry point to download any supported media (Instagram, Spotify, TikTok, Pinterest, SoundCloud, Reddit)."""
+        # Route internal inline music catalog selections
+        if url and url.startswith("music:") and url[6:].isdigit():
+            from bot.downloader.spotify import spotify_downloader
+            return await spotify_downloader.download_catalog_track(url[6:])
+
         # Route Spotify links directly to the cookieless SpotifyDownloader
         from bot.downloader.spotify import parse_spotify_url, spotify_downloader
         sp_type, _ = parse_spotify_url(url)
         if sp_type != 'unknown':
             return await spotify_downloader.download(url)
+
+        # Route TikTok, Pinterest, SoundCloud, and Reddit links to their cookieless downloaders
+        from bot.downloader.platforms import (
+            parse_tiktok_url, tiktok_downloader,
+            parse_pinterest_url, pinterest_downloader,
+            parse_soundcloud_url, soundcloud_downloader,
+            parse_reddit_url, reddit_downloader,
+        )
+        if parse_tiktok_url(url)[0] != 'unknown':
+            return await tiktok_downloader.download(url)
+        if parse_pinterest_url(url)[0] != 'unknown':
+            return await pinterest_downloader.download(url)
+        if parse_soundcloud_url(url)[0] != 'unknown':
+            return await soundcloud_downloader.download(url)
+        if parse_reddit_url(url)[0] != 'unknown':
+            return await reddit_downloader.download(url)
 
         content_type, shortcode = parse_instagram_url(url)
 

@@ -489,9 +489,11 @@ async def get_downloads_categorized(
     base_cond = []
     if content_type and content_type != "all":
         if content_type == "post":
-            base_cond.append(Download.content_type.in_(["post", "carousel"]))
+            base_cond.append(Download.content_type.in_(["post", "carousel", "pinterest", "reddit"]))
+        elif content_type == "reel":
+            base_cond.append(Download.content_type.in_(["reel", "tiktok"]))
         elif content_type == "audio":
-            base_cond.append(Download.content_type.in_(["audio", "spotify"]))
+            base_cond.append(Download.content_type.in_(["audio", "spotify", "soundcloud", "music"]))
         else:
             base_cond.append(Download.content_type == content_type)
 
@@ -521,11 +523,11 @@ async def get_downloads_summary(session: AsyncSession) -> Dict[str, int]:
 
     return {
         "total": total,
-        "reel": counts.get("reel", 0),
-        "post": counts.get("post", 0) + counts.get("carousel", 0),
+        "reel": counts.get("reel", 0) + counts.get("tiktok", 0),
+        "post": counts.get("post", 0) + counts.get("carousel", 0) + counts.get("pinterest", 0) + counts.get("reddit", 0),
         "story": counts.get("story", 0),
         "profile": counts.get("profile", 0),
-        "audio": counts.get("audio", 0) + counts.get("spotify", 0),
+        "audio": counts.get("audio", 0) + counts.get("spotify", 0) + counts.get("soundcloud", 0) + counts.get("music", 0),
     }
 
 
@@ -1158,7 +1160,12 @@ async def get_daily_summary_stats(
         "highlight": "🌟 هایلایت (Highlight)",
         "profile": "👤 عکس پروفایل",
         "audio": "🎵 صدای ویدیو (MP3)",
-        "spotify": "🎵 آهنگ اسپاتیفای"
+        "spotify": "🎧 آهنگ اسپاتیفای",
+        "music": "🎵 موزیک (جستجوی اینلاین)",
+        "tiktok": "🎵 ویدیو تیک‌تاک",
+        "pinterest": "📌 محتوای پینترست",
+        "soundcloud": "☁️ آهنگ ساندکلود",
+        "reddit": "👽 پست ردیت"
     }
     top_persian = persian_labels.get(top_content_type, top_content_type)
 

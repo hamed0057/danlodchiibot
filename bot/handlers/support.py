@@ -7,7 +7,8 @@ from aiogram.fsm.state import State, StatesGroup
 from bot.config import settings
 from bot.database.session import get_db_session
 from bot.database import crud
-from bot.utils.keyboards import get_main_keyboard, get_admin_reply_keyboard
+from bot.utils.keyboards import get_main_keyboard, get_admin_reply_keyboard, ikb_btn
+from bot.utils.telegram_helpers import safe_answer
 
 logger = logging.getLogger(__name__)
 router = Router(name="support_router")
@@ -17,14 +18,15 @@ class SupportState(StatesGroup):
 
 @router.message(F.text == "💬 پشتیبانی")
 async def btn_support(message: Message, state: FSMContext):
-    is_adm = settings.is_admin(message.from_user.id)
-    reply_kb = get_admin_reply_keyboard() if is_adm else get_main_keyboard()
     await state.set_state(SupportState.waiting_for_message)
-    await message.answer(
+    cancel_kb = InlineKeyboardMarkup(inline_keyboard=[[
+        ikb_btn(text="❌ انصراف", callback_data="cancel_flow", style="danger")
+    ]])
+    await safe_answer(
+        message,
         "💬 **بخش پشتیبانی ربات دانلودچی**\n\n"
-        "لطفاً سؤال، نظر یا مشکل خود را به صورت یک پیام متنی بنویسید و ارسال کنید:\n\n"
-        "(برای انصراف، کلمه /cancel را ارسال کنید)",
-        reply_markup=reply_kb
+        "لطفاً سؤال، نظر یا مشکل خود را در قالب یک پیام متنی بنویسید و ارسال کنید:",
+        reply_markup=cancel_kb
     )
 
 

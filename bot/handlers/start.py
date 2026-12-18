@@ -13,9 +13,15 @@ from bot.database.session import get_db_session
 from bot.database import crud
 from bot.downloader.account_pool import account_pool
 from bot.downloader.instagram import NO_ACCOUNT_STORIES_MSG
-from bot.utils.keyboards import get_main_keyboard, get_admin_reply_keyboard, get_referral_keyboard, get_account_menu_keyboard, get_admin_main_keyboard
+from bot.utils.keyboards import (
+    get_main_keyboard, get_admin_reply_keyboard, get_referral_keyboard,
+    get_account_menu_keyboard, get_admin_main_keyboard,
+    get_welcome_inline_keyboard, get_platforms_keyboard, get_ig_tools_keyboard,
+    ikb_btn
+)
 from bot.utils.messages import (
-    get_start_message, get_help_message, get_account_message, get_stats_message, get_referral_message
+    get_start_message, get_help_message, get_account_message,
+    get_stats_message, get_referral_message, get_platform_guide_text
 )
 from bot.utils.telegram_helpers import safe_answer, safe_edit, safe_md
 
@@ -29,7 +35,7 @@ async def cmd_cancel(message: Message, state: FSMContext):
     kb = get_admin_reply_keyboard() if is_adm else get_main_keyboard()
     await safe_answer(
         message,
-        "✅ عملیات جاری لغو شد.\nهر زمان خواستید لینک پست، ریلز، آهنگ اسپاتیفای یا آیدی پیج اینستاگرام را بفرستید.",
+        "✅ عملیات جاری لغو شد.\nهر زمان خواستید لینک هر پلتفرم پشتیبانی‌شده یا آیدی پیج اینستاگرام را بفرستید.",
         reply_markup=kb
     )
 
@@ -43,15 +49,37 @@ async def cmd_start(message: Message, state: FSMContext):
     if args:
         param = args[0]
 
-        # New compact format: ig_{content_type}_{shortcode}
-        # Example: ig_reel_DcoCDxTIqfV  | ig_post_DcoCDxTIqfV | ig_highlight_highlight.18027524611375446
+        # Short-token format from inline mode for any URL across all 6 platforms: dlx_{token}
+        if param.startswith("dlx_"):
+            try:
+                from bot.handlers.inline import resolve_inline_token
+                from bot.handlers.download import enqueue_download_url
+                from bot.downloader.extractor import parse_supported_url
+                resolved_u = resolve_inline_token(param[4:])
+                if resolved_u:
+                    ct, sc = parse_supported_url(resolved_u)
+                    await enqueue_download_url(
+                        bot=message.bot,
+                        user_id=user_id,
+                        chat_id=message.chat.id,
+                        url=resolved_u,
+                        content_type=ct,
+                        shortcode=sc,
+                        is_group=False,
+                        reply_to_message_id=message.message_id
+                    )
+                    return
+            except Exception:
+                pass
+
+        # Compact format: ig_{content_type}_{shortcode}
         if param.startswith("ig_"):
             parts = param[3:].split("_", 1)  # split after 'ig_' prefix: [content_type, shortcode]
             if len(parts) == 2:
                 content_type_dl = parts[0]
                 shortcode_dl = parts[1].replace(".", ":")  # restore 'highlight.id' -> 'highlight:id'
 
-                # Reconstruct canonical Instagram URL
+                # Reconstruct canonical URL for all supported platforms
                 url_map = {
                     "reel": f"https://www.instagram.com/reel/{shortcode_dl}/",
                     "post": f"https://www.instagram.com/p/{shortcode_dl}/",
@@ -60,6 +88,10 @@ async def cmd_start(message: Message, state: FSMContext):
                     "profile": f"https://www.instagram.com/{shortcode_dl}/",
                     "highlight": f"https://www.instagram.com/stories/highlights/{shortcode_dl.split(':')[-1]}/",
                     "spotify": f"https://open.spotify.com/track/{shortcode_dl}",
+                    "music": f"music:{shortcode_dl}",
+                    "tiktok": f"https://www.tiktok.com/t/{shortcode_dl}/" if not shortcode_dl.isdigit() else f"https://www.tiktok.com/@tiktok/video/{shortcode_dl}",
+                    "pinterest": f"https://www.pinterest.com/pin/{shortcode_dl}/",
+                    "reddit": f"https://www.reddit.com/comments/{shortcode_dl}/",
                 }
                 reconstructed_url = url_map.get(content_type_dl, f"https://www.instagram.com/p/{shortcode_dl}/")
                 try:
@@ -129,23 +161,117 @@ async def cmd_start(message: Message, state: FSMContext):
         reply_markup=get_main_keyboard(),
         disable_web_page_preview=True
     )
+    await safe_answer(
+        message,
+        "⚡ **دسترسی سریع و هوشمند:**",
+        reply_markup=get_welcome_inline_keyboard(settings.BOT_USERNAME),
+        disable_web_page_preview=True
+    )
 
 
-@router.message(F.text == "🎬 دانلود ریلز و پست")
+@router.message(Command("platforms"))
+@router.message(F.text.in_({"🌐 پلتفرم‌ها و دانلود سریع", "🎬 دانلود ریلز و پست"}))
 async def btn_download_guide(message: Message, state: FSMContext):
     await state.clear()
     await safe_answer(
         message,
-        "🎬 **دانلود سریع ریلز، پست، آلبوم و آهنگ اسپاتیفای**\n\n"
-        "کافیست لینک اینستاگرام یا لینک آهنگ اسپاتیفای را همینجا بفرستید:\n\n"
-        "نمونه لینک‌های پشتیبانی‌شده:\n"
-        "• `https://www.instagram.com/reel/...`\n"
-        "• `https://www.instagram.com/p/...`\n"
-        "• `https://www.instagram.com/share/reel/...`\n"
-        "• `https://open.spotify.com/track/...`\n\n"
-        "✨ پس از ارسال ویدیو، دکمه‌های **🎵 دریافت صدا (MP3)**، **📝 کپشن کپی‌شدنی** و **📁 فایل با کیفیت اصلی** هم در اختیارتان قرار می‌گیرد.",
+        get_platform_guide_text("all", settings.BOT_USERNAME),
+        reply_markup=get_platforms_keyboard("all"),
         disable_web_page_preview=True
     )
+
+
+@router.callback_query(F.data == "show_platforms")
+async def cb_show_platforms(callback: CallbackQuery):
+    text = get_platform_guide_text("all", settings.BOT_USERNAME)
+    kb = get_platforms_keyboard("all")
+    res = await safe_edit(callback.message, text, reply_markup=kb, disable_web_page_preview=True)
+    if not res:
+        await safe_answer(callback.message, text, reply_markup=kb, disable_web_page_preview=True)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("plat_tab:"))
+async def cb_platform_tab(callback: CallbackQuery):
+    tab = callback.data.split(":", 1)[1]
+    text = get_platform_guide_text(tab, settings.BOT_USERNAME)
+    kb = get_platforms_keyboard(tab)
+    await safe_edit(callback.message, text, reply_markup=kb, disable_web_page_preview=True)
+    await callback.answer()
+
+
+@router.message(F.text == "📸 استوری و هایلایت")
+async def btn_ig_tools_hub(message: Message, state: FSMContext):
+    await state.clear()
+    await safe_answer(
+        message,
+        "📸 **ابزارهای تخصصی اینستاگرام**\n\n"
+        "یکی از ابزارهای زیر را انتخاب کنید (یا مستقیم آیدی پیج مثل `natgeo` را بفرستید):",
+        reply_markup=get_ig_tools_keyboard()
+    )
+
+
+@router.callback_query(F.data == "open_ig_tools")
+async def cb_open_ig_tools(callback: CallbackQuery):
+    text = (
+        "📸 **ابزارهای تخصصی اینستاگرام**\n\n"
+        "یکی از ابزارهای زیر را انتخاب کنید (یا مستقیم آیدی پیج مثل `natgeo` را بفرستید):"
+    )
+    res = await safe_edit(callback.message, text, reply_markup=get_ig_tools_keyboard())
+    if not res:
+        await safe_answer(callback.message, text, reply_markup=get_ig_tools_keyboard())
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("ig_tool:"))
+async def cb_ig_tool_action(callback: CallbackQuery, state: FSMContext):
+    tool = callback.data.split(":", 1)[1]
+    if tool == "story":
+        if not account_pool.has_connected_account():
+            await callback.answer("⚠️ بخش استوری موقتاً غیرفعال است.", show_alert=True)
+            await safe_answer(callback.message, f"⚠️ **بخش استوری موقتاً غیرفعال است**\n\n{NO_ACCOUNT_STORIES_MSG}")
+            return
+        await state.set_state(UserDownloadFlow.waiting_for_story)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            ikb_btn(text="❌ انصراف", callback_data="cancel_flow", style="danger")
+        ]])
+        await safe_answer(
+            callback.message,
+            "📸 **مشاهده و دانلود استوری‌های فعال (مخفیانه و بدون سین)**\n\n"
+            "آیدی پیج (مثل `@username`) یا لینک استوری را بفرستید:",
+            reply_markup=kb
+        )
+        await callback.answer()
+    elif tool == "highlight":
+        if not account_pool.has_connected_account():
+            await callback.answer("⚠️ بخش هایلایت موقتاً غیرفعال است.", show_alert=True)
+            await safe_answer(callback.message, f"⚠️ **بخش هایلایت‌ها موقتاً غیرفعال است**\n\n{NO_ACCOUNT_STORIES_MSG}")
+            return
+        await state.set_state("waiting_for_highlight")
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            ikb_btn(text="❌ انصراف", callback_data="cancel_flow", style="danger")
+        ]])
+        await safe_answer(
+            callback.message,
+            "🌟 **دانلود هایلایت‌های اینستاگرام**\n\n"
+            "لینک هایلایت یا آیدی پیج (مثل `@username`) را بفرستید:",
+            reply_markup=kb
+        )
+        await callback.answer()
+    elif tool == "profile":
+        await state.clear()
+        await safe_answer(
+            callback.message,
+            "👤 **دانلود عکس پروفایل با کیفیت اصلی (HD)**\n\n"
+            "فقط آیدی پیج (مثلاً `natgeo` یا `@natgeo`) یا لینک پروفایل را بفرستید!"
+        )
+        await callback.answer()
+    elif tool == "monitor":
+        await state.clear()
+        from bot.handlers.story_monitor import _render_monitor_menu
+        text, kb = await _render_monitor_menu(callback.from_user.id)
+        await safe_answer(callback.message, text, reply_markup=kb)
+        await callback.answer()
 
 
 @router.message(F.text == "📸 مشاهده و دانلود استوری")
@@ -159,7 +285,7 @@ async def btn_download_stories(message: Message, state: FSMContext):
         return
     await state.set_state(UserDownloadFlow.waiting_for_story)
     kb = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="❌ انصراف", callback_data="cancel_flow")
+        ikb_btn(text="❌ انصراف", callback_data="cancel_flow", style="danger")
     ]])
     await safe_answer(
         message,
@@ -214,7 +340,7 @@ async def _build_account_view(user_id: int, user_obj=None):
         return text, kb
 
 
-@router.message(F.text == "👤 حساب من")
+@router.message(F.text.in_({"👤 حساب من", "👤 حساب من و سهمیه"}))
 @router.message(Command("account"))
 async def btn_my_account(message: Message, state: FSMContext = None):
     if state:
@@ -269,18 +395,21 @@ async def cb_account_history(callback: CallbackQuery):
         downloads = await crud.get_user_download_history(session, user_id, limit=8)
 
     content_icons = {
-        "reel": "🎬 ریلز", "post": "🖼 پست", "carousel": "📦 آلبوم چندتایی",
-        "profile": "👤 عکس پروفایل", "story": "📱 استوری", "highlight": "🌟 هایلایت",
-        "spotify": "🎵 آهنگ اسپاتیفای", "unknown": "🔗 محتوا"
+        "reel": "🎬 ریلز اینستاگرام", "post": "🖼 پست اینستاگرام", "carousel": "📦 آلبوم اینستاگرام",
+        "profile": "👤 عکس پروفایل", "story": "📸 استوری", "highlight": "🌟 هایلایت",
+        "spotify": "🎧 آهنگ اسپاتیفای", "music": "🎵 موزیک",
+        "tiktok": "🎵 تیک‌تاک", "pinterest": "📌 پینترست",
+        "soundcloud": "☁️ ساندکلود", "reddit": "👽 ردیت",
+        "unknown": "🔗 محتوا"
     }
 
     if not downloads:
         kb = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="🔙 بازگشت به حساب کاربری", callback_data="acc_back")
+            ikb_btn(text="🔙 بازگشت به حساب کاربری", callback_data="acc_back", style="primary")
         ]])
         text = (
             "📚 **تاریخچه دانلود شما خالی است.**\n\n"
-            "هنوز فایلی توسط شما دانلود نشده است. برای دانلود، کافیست یک لینک اینستاگرام یا اسپاتیفای ارسال کنید."
+            "هنوز فایلی توسط شما دانلود نشده است. برای دانلود، کافیست لینک یکی از پلتفرم‌های پشتیبانی‌شده را بفرستید."
         )
         res = await safe_edit(callback.message, text, reply_markup=kb)
         if not res:
@@ -298,19 +427,20 @@ async def cb_account_history(callback: CallbackQuery):
 
         lines.append(
             f"{idx}. {type_name}\n"
-            f"   📅 تاریخ: {date_str} | وضعیت: {status_icon}"
+            f"   📅 {date_str} | {status_icon}"
         )
 
         if dl.status == "COMPLETED" and dl.shortcode:
             buttons.append([
-                InlineKeyboardButton(
+                ikb_btn(
                     text=f"📥 دانلود مجدد #{idx} ({type_name})",
-                    callback_data=f"redl:{dl.shortcode}"
+                    callback_data=f"redl:{dl.shortcode}",
+                    style="primary"
                 )
             ])
 
     buttons.append([
-        InlineKeyboardButton(text="🔙 بازگشت به حساب کاربری", callback_data="acc_back")
+        ikb_btn(text="🔙 بازگشت به حساب کاربری", callback_data="acc_back")
     ])
     kb = InlineKeyboardMarkup(inline_keyboard=buttons)
     res = await safe_edit(callback.message, "\n".join(lines), reply_markup=kb)
@@ -412,7 +542,7 @@ async def btn_help(message: Message, state: FSMContext = None):
         await state.clear()
     is_adm = settings.is_admin(message.from_user.id)
     reply_kb = get_admin_reply_keyboard() if is_adm else get_main_keyboard()
-    await safe_answer(message, get_help_message(), reply_markup=reply_kb, disable_web_page_preview=True)
+    await safe_answer(message, get_help_message(settings.BOT_USERNAME), reply_markup=reply_kb, disable_web_page_preview=True)
 
 
 
@@ -458,7 +588,7 @@ async def cb_check_force_join(callback: CallbackQuery, bot: Bot, state: FSMConte
             try:
                 await callback.message.edit_text(
                     "✅ **عضویت شما با موفقیت تایید شد!**\n\n"
-                    "اکنون می‌توانید لینک هر پست، ریلز، استوری اینستاگرام یا آهنگ اسپاتیفای را ارسال کنید تا فوراً دانلود شود. 🚀",
+                    "اکنون می‌توانید لینک هر پست، ریلز، ویدیو یا آهنگ از اینستاگرام، تیک‌تاک، اسپاتیفای، پینترست، ساندکلود یا ردیت را بفرستید تا فوراً دانلود شود. 🚀",
                     parse_mode="Markdown"
                 )
             except Exception:

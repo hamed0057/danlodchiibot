@@ -137,31 +137,75 @@ def parse_instagram_url(url: str) -> Tuple[str, Optional[str]]:
 
 
 def extract_supported_url(text: str) -> Optional[str]:
-    """Extracts an Instagram URL, Spotify URL, or Instagram username from user text."""
+    """
+    Smart auto-detector: extracts any supported platform URL
+    (Instagram, Spotify, TikTok, Pinterest, SoundCloud, Reddit)
+    or falls back to an Instagram username (@username / username).
+    """
     if not text:
         return None
-    # Check explicit Instagram URL first
+
+    # 1. Explicit Instagram URL
     ig_match = INSTAGRAM_URL_PATTERN.search(text)
     if ig_match:
         url = ig_match.group(0).strip()
         return re.sub(r'[\)\]\>,\.;"\']+$', '', url)
 
-    # Check Spotify URL before falling back to raw username heuristic
+    # 2. Spotify URL
     from bot.downloader.spotify import extract_spotify_url
     sp_url = extract_spotify_url(text)
     if sp_url:
         return sp_url
 
-    # Fall back to raw Instagram username (e.g. @natgeo or natgeo)
+    # 3. TikTok, Pinterest, SoundCloud, Reddit URLs
+    from bot.downloader.platforms import (
+        extract_tiktok_url,
+        extract_pinterest_url,
+        extract_soundcloud_url,
+        extract_reddit_url,
+    )
+    for fn in (extract_tiktok_url, extract_pinterest_url, extract_soundcloud_url, extract_reddit_url):
+        found = fn(text)
+        if found:
+            return found
+
+    # 4. Internal inline music catalog reference (music:<id>)
+    cleaned = text.strip()
+    if cleaned.startswith("music:") and cleaned[6:].isdigit():
+        return cleaned
+
+    # 5. Raw Instagram username (e.g. @natgeo or natgeo)
     return extract_instagram_url(text)
 
 
 def parse_supported_url(url: str) -> Tuple[str, Optional[str]]:
-    """Parses either an Instagram or Spotify URL into (content_type, identifier)."""
+    """
+    Smart parser for all supported platforms into (content_type, identifier).
+    Types: 'reel', 'post', 'story', 'highlight', 'profile', 'share',
+           'spotify', 'spotify_short', 'spotify_collection', 'music',
+           'tiktok', 'pinterest', 'soundcloud', 'soundcloud_collection',
+           'reddit', 'unknown'
+    """
     if not url:
         return 'unknown', None
+
+    if url.startswith("music:") and url[6:].isdigit():
+        return 'music', url[6:]
+
     from bot.downloader.spotify import parse_spotify_url
     sp_type, sp_id = parse_spotify_url(url)
     if sp_type != 'unknown':
         return sp_type, sp_id
+
+    from bot.downloader.platforms import (
+        parse_tiktok_url,
+        parse_pinterest_url,
+        parse_soundcloud_url,
+        parse_reddit_url,
+    )
+    for fn in (parse_tiktok_url, parse_pinterest_url, parse_soundcloud_url, parse_reddit_url):
+        p_type, p_id = fn(url)
+        if p_type != 'unknown':
+            return p_type, p_id
+
     return parse_instagram_url(url)

@@ -6,23 +6,29 @@ from sqlalchemy import select, desc
 from bot.database.session import get_db_session
 from bot.database import crud
 from bot.database.models import Download
+from bot.utils.keyboards import ikb_btn
 from bot.utils.telegram_helpers import safe_answer
 
 router = Router(name="history_router")
 
 CONTENT_ICONS = {
-    "reel": "🎬 ریلز",
-    "post": "🖼 پست",
-    "carousel": "📦 آلبوم چندتایی",
+    "reel": "🎬 ریلز اینستاگرام",
+    "post": "🖼 پست اینستاگرام",
+    "carousel": "📦 آلبوم اینستاگرام",
     "profile": "👤 عکس پروفایل",
-    "story": "📱 استوری",
+    "story": "📸 استوری",
     "highlight": "🌟 هایلایت",
-    "spotify": "🎵 آهنگ اسپاتیفای",
+    "spotify": "🎧 آهنگ اسپاتیفای",
+    "music": "🎵 موزیک",
+    "tiktok": "🎵 تیک‌تاک",
+    "pinterest": "📌 پینترست",
+    "soundcloud": "☁️ ساندکلود",
+    "reddit": "👽 ردیت",
     "unknown": "🔗 محتوا"
 }
 
 
-@router.message(F.text == "📚 تاریخچه دانلود")
+@router.message(F.text.in_({"📚 تاریخچه", "📚 تاریخچه دانلود"}))
 @router.message(Command("history"))
 async def btn_download_history(message: Message):
     user_id = message.from_user.id
@@ -32,7 +38,7 @@ async def btn_download_history(message: Message):
             await safe_answer(
                 message,
                 "📚 **تاریخچه دانلود شما خالی است.**\n\n"
-                "هنوز فایلی توسط شما دانلود نشده است. برای دانلود، کافیست یک لینک اینستاگرام ارسال کنید."
+                "هنوز فایلی توسط شما دانلود نشده است. برای شروع، کافیست لینک هر پلتفرم پشتیبانی‌شده را ارسال کنید!"
             )
             return
 
@@ -46,14 +52,15 @@ async def btn_download_history(message: Message):
 
             lines.append(
                 f"{idx}. {type_name}\n"
-                f"   📅 تاریخ: {date_str} | وضعیت: {status_icon}"
+                f"   📅 {date_str} | {status_icon}"
             )
 
             if dl.status == "COMPLETED" and dl.shortcode:
                 buttons.append([
-                    InlineKeyboardButton(
+                    ikb_btn(
                         text=f"📥 دانلود مجدد #{idx} ({type_name})",
-                        callback_data=f"redl:{dl.shortcode}"
+                        callback_data=f"redl:{dl.shortcode}",
+                        style="primary"
                     )
                 ])
 
@@ -73,7 +80,10 @@ async def cb_redownload(callback: CallbackQuery):
     async with get_db_session() as session:
         cached = await crud.get_cached_media(session, shortcode)
         if not cached:
-            for prefix in ("reel:", "post:", "story:", "profile:", "highlight:", "spotify:"):
+            for prefix in (
+                "reel:", "post:", "story:", "profile:", "highlight:",
+                "spotify:", "music:", "tiktok:", "pinterest:", "soundcloud:", "reddit:"
+            ):
                 cached = await crud.get_cached_media(session, f"{prefix}{shortcode}")
                 if cached:
                     break

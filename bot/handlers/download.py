@@ -22,7 +22,7 @@ from bot.downloader.spotify import spotify_downloader
 from bot.queue.manager import queue_manager
 from bot.queue.job import DownloadJob
 from bot.utils.messages import get_quota_exceeded_message
-from bot.utils.keyboards import get_force_join_keyboard, get_quota_exceeded_keyboard
+from bot.utils.keyboards import get_force_join_keyboard, get_quota_exceeded_keyboard, ikb_btn
 from bot.middlewares.force_join import get_unjoined_channels, get_clean_join_message
 from bot.utils.telegram_helpers import safe_answer, safe_reply, safe_edit, safe_send, safe_md
 
@@ -56,7 +56,7 @@ async def handle_highlights_menu(message: Message, state: FSMContext):
         return
     await state.set_state("waiting_for_highlight")
     kb = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="❌ انصراف", callback_data="cancel_flow")
+        ikb_btn(text="❌ انصراف", callback_data="cancel_flow", style="danger")
     ]])
     await safe_reply(
         message,
@@ -102,14 +102,23 @@ async def handle_instagram_link(message: Message, bot: Bot, state: FSMContext = 
                     reply_markup=kb
                 )
             elif not curr_state:
+                hint_kb = InlineKeyboardMarkup(inline_keyboard=[
+                    [
+                        ikb_btn("🌐 مشاهده پلتفرم‌ها و نمونه‌ها", callback_data="show_platforms", style="primary"),
+                        ikb_btn("🔎 جستجوی آهنگ (اینلاین)", switch_inline_query_current_chat="", style="success"),
+                    ]
+                ])
                 await safe_reply(
                     message,
                     "🔗 **لینک پشتیبانی‌شده شناسایی نشد!**\n\n"
-                    "برای دانلود کافیست یکی از موارد زیر را ارسال کنید:\n"
-                    "• لینک **ریلز، پست یا آلبوم** اینستاگرام\n"
-                    "• لینک **آهنگ اسپاتیفای** (`open.spotify.com/track/...`)\n"
-                    "• آیدی پیج اینستاگرام (مثل `natgeo` یا `@natgeo`) برای **عکس پروفایل HD**\n\n"
-                    "💡 برای آموزش کامل روی **«❓ راهنما»** بزنید."
+                    "کافیست لینک یکی از پلتفرم‌های زیر را مستقیم بفرستید تا هوشمند دانلود شود:\n"
+                    "• 📸 **اینستاگرام** (ریلز، پست، آلبوم، پروفایل، استوری/هایلایت)\n"
+                    "• 🎵 **تیک‌تاک** (ویدیو بدون واترمارک و اسلاید عکس)\n"
+                    "• 🎧 **اسپاتیفای** و ☁️ **ساندکلود** (آهنگ MP3 با کاور اصلی)\n"
+                    "• 📌 **پینترست** (عکس کیفیت اصلی و ویدیو)\n"
+                    "• 👽 **ردیت** (ویدیو با صدا، عکس و گالری)\n\n"
+                    "💡 برای پروفایل اینستاگرام می‌توانید فقط آیدی (مثل `natgeo`) بفرستید.",
+                    reply_markup=hint_kb
                 )
         return
 
@@ -142,13 +151,22 @@ async def handle_instagram_link(message: Message, bot: Bot, state: FSMContext = 
             url = resolved_url
             content_type, shortcode = parse_supported_url(url)
 
-    # Inform clearly if user sent a Spotify album/playlist instead of single track (without consuming quota)
+    # Inform clearly if user sent a Spotify or SoundCloud playlist/album instead of single track (without consuming quota)
     if content_type == 'spotify_collection':
         await safe_reply(
             message,
-            "🎵 **دانلود از اسپاتیفای**\n\n"
+            "🎧 **دانلود از اسپاتیفای**\n\n"
             "در حال حاضر دانلود **تک‌آهنگ** اسپاتیفای پشتیبانی می‌شود.\n"
             "💡 لطفاً لینک مستقیم خود آهنگ (`open.spotify.com/track/...`) را ارسال کنید."
+        )
+        return
+
+    if content_type == 'soundcloud_collection':
+        await safe_reply(
+            message,
+            "☁️ **دانلود از ساندکلود**\n\n"
+            "در حال حاضر دانلود **تک‌آهنگ** ساندکلود پشتیبانی می‌شود.\n"
+            "💡 لطفاً لینک مستقیم خود آهنگ را ارسال کنید."
         )
         return
 
@@ -369,14 +387,19 @@ async def enqueue_download_url(
         user_settings = await crud.get_user_settings(session, user_id)
 
     label_map = {
-        'profile': 'عکس پروفایل',
-        'story': 'استوری‌های فعال',
-        'highlight': 'هایلایت',
-        'reel': 'ریلز',
-        'post': 'پست',
-        'tv': 'ویدیو',
-        'share': 'محتوای اینستاگرام',
-        'spotify': 'آهنگ اسپاتیفای',
+        'profile': '👤 عکس پروفایل اینستاگرام',
+        'story': '📸 استوری‌های فعال اینستاگرام',
+        'highlight': '🌟 هایلایت اینستاگرام',
+        'reel': '🎬 ریلز اینستاگرام',
+        'post': '🖼 پست اینستاگرام',
+        'tv': '🎬 ویدیو اینستاگرام',
+        'share': '📸 محتوای اینستاگرام',
+        'spotify': '🎧 آهنگ اسپاتیفای',
+        'music': '🎵 موزیک درخواستی',
+        'tiktok': '🎵 ویدیو تیک‌تاک (بدون واترمارک)',
+        'pinterest': '📌 محتوای پینترست',
+        'soundcloud': '☁️ آهنگ ساندکلود',
+        'reddit': '👽 پست ردیت',
     }
     label = label_map.get(content_type, 'محتوا')
     if content_type in ('profile', 'story') and shortcode:
@@ -761,7 +784,7 @@ async def cb_get_audio(callback: CallbackQuery, bot: Bot):
             await bot.send_audio(
                 chat_id=chat_id,
                 audio=cached.audio_file_id,
-                title="Instagram Audio",
+                title="صدای ویدیو",
                 performer=f"دانلودچی | @{bot_user}" if bot_user else "دانلودچی",
                 caption=audio_caption,
                 parse_mode="Markdown"
@@ -813,7 +836,7 @@ async def cb_get_audio(callback: CallbackQuery, bot: Bot):
             sent_msg = await bot.send_audio(
                 chat_id=chat_id,
                 audio=audio_file,
-                title="Instagram Audio",
+                title="صدای ویدیو",
                 performer=f"دانلودچی | @{bot_user}" if bot_user else "دانلودچی",
                 caption=audio_caption,
                 parse_mode="Markdown"
@@ -1041,7 +1064,11 @@ async def cb_get_caption(callback: CallbackQuery):
         scode = (dl.shortcode if dl else None) or target_shortcode
         if not caption and scode:
             content_type = dl.content_type if dl else 'reel'
-            for ckey in [f"{content_type}:{scode}", f"reel:{scode}", f"post:{scode}", f"file:reel:{scode}", f"file:post:{scode}"]:
+            for ckey in [
+                f"{content_type}:{scode}", f"reel:{scode}", f"post:{scode}",
+                f"tiktok:{scode}", f"pinterest:{scode}", f"reddit:{scode}",
+                f"file:reel:{scode}", f"file:post:{scode}"
+            ]:
                 cached = await crud.get_cached_media(session, ckey)
                 if cached and cached.caption and cached.caption.strip():
                     caption = cached.caption.strip()

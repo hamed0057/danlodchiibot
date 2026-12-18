@@ -50,7 +50,7 @@ logging.basicConfig(
 logger = logging.getLogger("bot")
 
 async def main():
-    logger.info("Initializing Instagram Downloader Bot...")
+    logger.info("Initializing Danlodchii Multi-Platform Downloader Bot...")
 
     # 0. Validate BOT_TOKEN before connecting to Telegram
     token = (settings.BOT_TOKEN or "").strip()
@@ -143,11 +143,12 @@ async def main():
         try:
             await bot.set_my_commands([
                 BotCommand(command="start", description="شروع و منوی اصلی"),
+                BotCommand(command="platforms", description="پلتفرم‌های پشتیبانی‌شده و نمونه‌ها"),
                 BotCommand(command="account", description="حساب کاربری و سهمیه"),
-                BotCommand(command="settings", description="تنظیمات فرمت و کیفیت"),
+                BotCommand(command="settings", description="تنظیمات کیفیت و فرمت"),
                 BotCommand(command="history", description="تاریخچه دانلودها"),
-                BotCommand(command="monitor", description="استوریچک (خبردار شدن از استوری)"),
-                BotCommand(command="help", description="راهنمای استفاده"),
+                BotCommand(command="monitor", description="استوریچک اینستاگرام"),
+                BotCommand(command="help", description="راهنمای کامل"),
                 BotCommand(command="cancel", description="لغو عملیات جاری"),
             ])
         except Exception as e:

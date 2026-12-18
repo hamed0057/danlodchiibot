@@ -592,6 +592,119 @@ class SpotifyDownloader:
             )
 
         logger.info(f"Spotify track resolved: {meta['artist']} - {meta['title']} ({meta['duration']}s)")
+        return await self.download_by_metadata(
+            meta=meta,
+            shortcode=item_id,
+            content_type='spotify',
+            temp_dir=temp_dir
+        )
+
+    def _search_itunes_sync(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        """Fast (~0.3s) cookieless music catalog search via public iTunes API for inline search."""
+        results: List[Dict[str, Any]] = []
+        try:
+            with curl_requests.Session(impersonate="chrome") as sess:
+                resp = sess.get(
+                    "https://itunes.apple.com/search",
+                    params={"term": query, "media": "music", "entity": "song", "limit": limit},
+                    timeout=6
+                )
+                if resp.status_code == 200:
+                    for item in resp.json().get("results", []):
+                        tid = item.get("trackId")
+                        title = (item.get("trackName") or "").strip()
+                        artist = (item.get("artistName") or "").strip()
+                        if not tid or not title:
+                            continue
+                        art100 = item.get("artworkUrl100") or ""
+                        cover_hd = art100.replace("100x100bb", "600x600bb") if art100 else None
+                        thumb_300 = art100.replace("100x100bb", "300x300bb") if art100 else None
+                        dur_ms = item.get("trackTimeMillis") or 0
+                        results.append({
+                            "track_id": str(tid),
+                            "title": title,
+                            "artist": artist or "Unknown Artist",
+                            "primary_artist": artist.split(",")[0].split("&")[0].strip() if artist else "",
+                            "duration": int(round(dur_ms / 1000)) if dur_ms else 0,
+                            "cover_url": cover_hd,
+                            "thumb_url": thumb_300 or art100 or None,
+                            "album": (item.get("collectionName") or "").strip(),
+                        })
+        except Exception as e:
+            logger.debug(f"iTunes catalog search error: {e}")
+        return results
+
+    async def search_music_catalog(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, lambda: self._search_itunes_sync(query, limit=limit))
+
+    def _lookup_itunes_sync(self, track_id: str) -> Optional[Dict[str, Any]]:
+        try:
+            with curl_requests.Session(impersonate="chrome") as sess:
+                resp = sess.get("https://itunes.apple.com/lookup", params={"id": track_id}, timeout=8)
+                if resp.status_code == 200:
+                    items = resp.json().get("results") or []
+                    if items:
+                        item = items[0]
+                        title = (item.get("trackName") or "").strip()
+                        artist = (item.get("artistName") or "").strip()
+                        if title:
+                            art100 = item.get("artworkUrl100") or ""
+                            dur_ms = item.get("trackTimeMillis") or 0
+                            return {
+                                "track_id": str(track_id),
+                                "title": title,
+                                "artist": artist or "Unknown Artist",
+                                "primary_artist": artist.split(",")[0].split("&")[0].strip() if artist else "",
+                                "duration": int(round(dur_ms / 1000)) if dur_ms else 0,
+                                "cover_url": art100.replace("100x100bb", "600x600bb") if art100 else None,
+                                "thumb_url": art100.replace("100x100bb", "300x300bb") if art100 else None,
+                            }
+        except Exception as e:
+            logger.warning(f"Failed catalog lookup for track {track_id}: {e}")
+        return None
+
+    async def download_catalog_track(self, track_id: str):
+        """Downloads a track selected from inline music search by catalog ID."""
+        from bot.downloader.instagram import DownloadResult
+        job_id = uuid.uuid4().hex[:10]
+        temp_dir = settings.DOWNLOADS_DIR / f"mu_{job_id}"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        loop = asyncio.get_running_loop()
+        meta = await loop.run_in_executor(None, lambda: self._lookup_itunes_sync(track_id))
+        if not meta:
+            return DownloadResult(
+                success=False,
+                content_type='spotify',
+                shortcode=f"mu_{track_id}",
+                caption=None,
+                error_message="اطلاعات این آهنگ یافت نشد.",
+                temp_dir=temp_dir,
+                non_retryable=True
+            )
+        return await self.download_by_metadata(
+            meta=meta,
+            shortcode=f"mu_{track_id}",
+            content_type='spotify',
+            temp_dir=temp_dir
+        )
+
+    async def download_by_metadata(
+        self,
+        meta: Dict[str, Any],
+        shortcode: str,
+        content_type: str = 'spotify',
+        temp_dir: Optional[Path] = None
+    ):
+        """Shared cookieless audio resolver + 192k MP3 converter + ID3/cover tagger."""
+        from bot.downloader.instagram import DownloadResult, DownloadedMedia
+
+        if temp_dir is None:
+            job_id = uuid.uuid4().hex[:10]
+            temp_dir = settings.DOWNLOADS_DIR / f"sp_{job_id}"
+            temp_dir.mkdir(parents=True, exist_ok=True)
+
+        loop = asyncio.get_running_loop()
 
         # Run RuTube and SoundCloud searches in parallel, then rank best match!
         rt_task = loop.run_in_executor(None, lambda: self._search_rutube_sync(meta))
@@ -618,12 +731,12 @@ class SpotifyDownloader:
         # Sort candidates by highest match score first
         candidates.sort(key=lambda c: c[0], reverse=True)
 
-        safe_stem = re.sub(r'[^a-zA-Z0-9]+', '_', f"{meta['primary_artist']}_{meta['title']}")[:60].strip('_') or f"spotify_{item_id}"
+        safe_stem = re.sub(r'[^a-zA-Z0-9]+', '_', f"{meta.get('primary_artist', '')}_{meta['title']}")[:60].strip('_') or f"track_{shortcode}"
         mp3_path: Optional[Path] = None
         used_source = ""
 
         for score, cand_url, cand_label in candidates:
-            logger.info(f"Trying Spotify audio candidate (score={score:.2f}): {cand_label}")
+            logger.info(f"Trying audio candidate (score={score:.2f}): {cand_label}")
             mp3_path = await loop.run_in_executor(
                 None, lambda u=cand_url: self._download_audio_as_mp3_sync(u, temp_dir, safe_stem)
             )
@@ -634,10 +747,10 @@ class SpotifyDownloader:
         if not mp3_path or not mp3_path.exists():
             return DownloadResult(
                 success=False,
-                content_type='spotify',
-                shortcode=item_id,
+                content_type=content_type,
+                shortcode=shortcode,
                 caption=None,
-                error_message=f"متأسفانه فایل صوتی کامل آهنگ «{meta['title']}» از {meta['artist']} در منابع آزاد یافت نشد.",
+                error_message=f"متأسفانه فایل صوتی کامل آهنگ «{meta['title']}» از {meta['artist']} یافت نشد.",
                 temp_dir=temp_dir,
                 non_retryable=True
             )
@@ -648,15 +761,15 @@ class SpotifyDownloader:
 
         # Nice clean filename for Telegram
         pretty_name = f"{meta['artist']} - {meta['title']}.mp3"
-        pretty_name = re.sub(r'[\\/*?:"<>|]', '', pretty_name)[:120] or f"{item_id}.mp3"
+        pretty_name = re.sub(r'[\\/*?:"<>|]', '', pretty_name)[:120] or f"{shortcode}.mp3"
 
         caption = f"🎵 {meta['title']}\n👤 {meta['artist']}"
-        logger.info(f"Spotify track SUCCESS ({used_source}): {pretty_name} ({mp3_path.stat().st_size} bytes)")
+        logger.info(f"Audio track SUCCESS ({used_source}): {pretty_name} ({mp3_path.stat().st_size} bytes)")
 
         return DownloadResult(
             success=True,
-            content_type='spotify',
-            shortcode=item_id,
+            content_type=content_type,
+            shortcode=shortcode,
             caption=caption,
             items=[
                 DownloadedMedia(
