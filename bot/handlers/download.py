@@ -157,10 +157,11 @@ async def handle_instagram_link(message: Message, bot: Bot, state: FSMContext = 
             rows = []
             for h in highlights[:15]:
                 h_title = h['title'] or "هایلایت"
-                h_cnt = h['media_count']
+                h_cnt = h.get('media_count', 0)
+                btn_label = f"🌟 {h_title} ({h_cnt} استوری)" if h_cnt else f"🌟 {h_title}"
                 rows.append([
                     InlineKeyboardButton(
-                        text=f"🌟 {h_title} ({h_cnt} استوری)",
+                        text=btn_label,
                         callback_data=f"dl_hl:{h['id']}"
                     )
                 ])
@@ -857,10 +858,11 @@ async def cb_show_hl(callback: CallbackQuery):
     rows = []
     for h in highlights[:15]:
         h_title = h['title'] or "هایلایت"
-        h_cnt = h['media_count']
+        h_cnt = h.get('media_count', 0)
+        btn_label = f"🌟 {h_title} ({h_cnt} استوری)" if h_cnt else f"🌟 {h_title}"
         rows.append([
             InlineKeyboardButton(
-                text=f"🌟 {h_title} ({h_cnt} استوری)",
+                text=btn_label,
                 callback_data=f"dl_hl:{h['id']}"
             )
         ])

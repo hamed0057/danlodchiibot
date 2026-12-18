@@ -131,7 +131,7 @@ async def process_cookie_document(message: Message, state: FSMContext, bot: Bot)
         ok, res_str = await account_pool.test_account(acc)
         test_result = f"\n🧪 نتیجه تست اتصال: {res_str}"
 
-    await message.answer(f"✅ {msg}{test_result}")
+    await safe_answer(message, f"✅ {msg}{test_result}")
 
 
 @router.message(AdminCookieState.waiting_for_cookie, F.text)
@@ -154,7 +154,7 @@ async def process_cookie_text(message: Message, state: FSMContext):
         ok, res_str = await account_pool.test_account(acc)
         test_result = f"\n🧪 نتیجه تست اتصال: {res_str}"
 
-    await message.answer(f"✅ {msg}{test_result}")
+    await safe_answer(message, f"✅ {msg}{test_result}")
 
 
 @router.callback_query(F.data == "test_all_cookies")
@@ -245,13 +245,14 @@ async def receive_cookie_proxy(message: Message, state: FSMContext):
     if text == "حذف" or text.lower() == "remove":
         account_pool.remove_account_proxy(account_name)
         await state.clear()
-        await message.answer(f"✅ پروکسی اختصاصی اکانت `{account_name}` حذف شد و به حالت سراسری برگشت.")
+        await safe_answer(message, f"✅ پروکسی اختصاصی اکانت `{account_name}` حذف شد و به حالت سراسری برگشت.")
     elif text.startswith(("http://", "https://", "socks5://", "socks4://")):
         account_pool.set_account_proxy(account_name, text)
         await state.clear()
-        await message.answer(f"✅ پروکسی اختصاصی اکانت `{account_name}` با موفقیت ثبت شد:\n`{text}`")
+        await safe_answer(message, f"✅ پروکسی اختصاصی اکانت `{account_name}` با موفقیت ثبت شد:\n`{text}`")
     else:
-        await message.answer(
+        await safe_answer(
+            message,
             "⚠️ فرمت پروکسی نامعتبر است! لطفاً با `http://` یا `socks5://` ارسال کنید یا کلمه «حذف» را بفرستید."
         )
         return

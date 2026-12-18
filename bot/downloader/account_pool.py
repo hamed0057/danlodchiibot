@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 import aiohttp
 import re
 import json
+from curl_cffi import requests as curl_requests
 
 @dataclass
 class AccountSession:
@@ -420,7 +421,8 @@ class AccountPoolManager:
                 cookies_dict[parts[5]] = parts[6]
 
         ds_user_id = cookies_dict.get("ds_user_id") or "acc"
-        clean_hint = re.sub(r'[^a-zA-Z0-9_\-]', '', filename_hint or '') if filename_hint else ""
+        base_hint = Path(filename_hint).stem if filename_hint else ""
+        clean_hint = re.sub(r'[^a-zA-Z0-9_\-]', '', base_hint) if base_hint else ""
         if clean_hint and not clean_hint.endswith('.txt'):
             clean_hint += ".txt"
 
@@ -434,96 +436,170 @@ class AccountPoolManager:
         self.reload_accounts()
         return True, f"کوکی با موفقیت در `{clean_hint}` ذخیره و فعال شد.", clean_hint
 
+    def _test_account_sync(
+        self,
+        cookies: Dict[str, str],
+        proxy_url: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Tests cookies synchronously via curl_cffi (Chrome TLS impersonation) against
+        current 2026 Instagram web endpoints:
+        1. Homepage (/) -> PolarisViewer (confirms login, extracts username & checks challenge/login wall)
+        2. /api/v1/feed/reels_tray/ -> confirms authenticated API access & detects 429 rate limits
+        """
+        proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+        result: Dict[str, Any] = {
+            "logged_in": False,
+            "username": None,
+            "user_id": cookies.get("ds_user_id"),
+            "api_status": 0,
+            "api_ok": False,
+            "challenge": False,
+            "rate_limited": False,
+            "error": None,
+        }
+
+        try:
+            with curl_requests.Session(impersonate="chrome") as sess:
+                for k, v in cookies.items():
+                    sess.cookies.set(k, v, domain=".instagram.com")
+
+                # Step 1: Verify logged-in web session via homepage PolarisViewer
+                home_resp = sess.get(
+                    "https://www.instagram.com/",
+                    proxies=proxies,
+                    timeout=18,
+                    allow_redirects=True
+                )
+                final_url = str(home_resp.url or "")
+                html_text = home_resp.text or ""
+
+                if "/accounts/login" in final_url:
+                    return result
+                if any(kw in final_url.lower() for kw in ("/challenge", "/checkpoint", "/suspended", "/accounts/suspended")):
+                    result["challenge"] = True
+                    return result
+
+                m_viewer = (
+                    re.search(r'"PolarisViewer".{0,1500}?"username"\s*:\s*"([a-zA-Z0-9._]{1,30})"', html_text)
+                    or re.search(r'"viewer"\s*:\s*\{.{0,1200}?"username"\s*:\s*"([a-zA-Z0-9._]{1,30})"', html_text)
+                )
+                if m_viewer:
+                    result["username"] = m_viewer.group(1)
+                    result["logged_in"] = True
+
+                m_uid = re.search(r'"PolarisViewer".{0,1500}?"id"\s*:\s*"(\d+)"', html_text)
+                if m_uid:
+                    result["user_id"] = m_uid.group(1)
+
+                # Step 2: Verify live authenticated Stories API & check for 429 hourly rate-limit
+                csrf = sess.cookies.get("csrftoken") or cookies.get("csrftoken", "")
+                api_headers = {
+                    "X-IG-App-ID": "936619743392459",
+                    "X-ASBD-ID": "359341",
+                    "X-IG-WWW-Claim": "0",
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Origin": "https://www.instagram.com",
+                    "Referer": "https://www.instagram.com/",
+                    "Accept": "*/*",
+                }
+                if csrf:
+                    api_headers["X-CSRFToken"] = csrf
+
+                tray_resp = sess.get(
+                    "https://www.instagram.com/api/v1/feed/reels_tray/",
+                    headers=api_headers,
+                    proxies=proxies,
+                    timeout=15,
+                    allow_redirects=False
+                )
+                result["api_status"] = tray_resp.status_code
+                tray_text = (tray_resp.text or "").strip()
+
+                if tray_resp.status_code == 200 and tray_text.startswith("{"):
+                    data = tray_resp.json()
+                    if data.get("status") == "ok" or "tray" in data or "broadcasts" in data:
+                        result["api_ok"] = True
+                        result["logged_in"] = True
+                elif tray_resp.status_code == 429:
+                    result["rate_limited"] = True
+                elif tray_resp.status_code in (401, 403, 302):
+                    if "challenge" in tray_text.lower() or "checkpoint" in tray_text.lower():
+                        result["challenge"] = True
+                elif tray_resp.status_code == 400 and "challenge" in tray_text.lower():
+                    result["challenge"] = True
+
+        except Exception as e:
+            result["error"] = str(e)
+
+        return result
+
     async def test_account(self, account: AccountSession) -> Tuple[bool, str]:
         """
-        Tests an account's cookies against Instagram's authenticated session endpoints
-        AND rigorously tests whether the account is currently hit by hourly API rate limits (429).
+        Tests an account's cookies against Instagram's current 2026 authenticated endpoints
+        using curl_cffi Chrome TLS impersonation, detecting valid sessions, challenges, and 429 limits.
         """
         cookies = account.get_cookies_dict()
-        if not cookies:
-            return False, "❌ فایل کوکی خالی است یا یافت نشد."
+        if not cookies or not cookies.get("sessionid"):
+            account.is_valid = False
+            account.is_disabled = True
+            return False, "❌ فایل کوکی فاقد `sessionid` معتبر است."
 
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Accept': '*/*',
-        }
-        if 'csrftoken' in cookies:
-            headers['x-csrftoken'] = cookies['csrftoken']
-
-        username = account.username or "نامشخص"
-        is_logged_in = False
         active_proxy = account.proxy or settings.INSTAGRAM_PROXY
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(None, lambda: self._test_account_sync(cookies, active_proxy))
 
-        # 1. Step 1: verify authenticated viewer session
-        try:
-            async with aiohttp.ClientSession(headers=headers, cookies=cookies) as sess:
-                async with sess.get('https://www.instagram.com/data/shared_data/', proxy=active_proxy, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                    if resp.status == 200:
-                        data = await resp.json(content_type=None)
-                        viewer = data.get('config', {}).get('viewer')
-                        if viewer and viewer.get('id'):
-                            uname = viewer.get('username') or viewer.get('id')
-                            account.username = uname
-                            username = uname
-                            account.ds_user_id = str(viewer.get('id'))
-                            account.is_valid = True
-                            is_logged_in = True
-                    elif resp.status in (401, 403):
-                        account.is_disabled = True
-                        account.error_reason = "نشست منقضی شده (401/403)"
-                        await self.mark_failed(account, reason="نشست منقضی شده یا دسترسی رد شد (HTTP 401/403)", bot=self._bot)
-                        return False, f"🔴 کوکی منقضی شده یا دسترسی رد شد (HTTP {resp.status}) - نیاز به ورود مجدد"
-        except Exception as e:
-            logger.warning(f"Shared data check exception for {account.name}: {e}")
+        if res.get("username"):
+            account.username = res["username"]
+        if res.get("user_id"):
+            account.ds_user_id = str(res["user_id"])
 
-        # 2. Step 2: Check active API endpoint for Hourly Rate Limit (429) & Action Blocks
-        headers['x-ig-app-id'] = '936619743392459'
-        headers['x-asbd-id'] = '129477'
-        headers['x-ig-www-claim'] = '0'
-        headers['x-requested-with'] = 'XMLHttpRequest'
-        if 'csrftoken' in cookies:
-            headers['x-csrftoken'] = cookies['csrftoken']
-        test_url = "https://www.instagram.com/api/v1/web/search/topsearch/?context=blended&query=instagram&include_reel=true"
-        try:
-            async with aiohttp.ClientSession(headers=headers, cookies=cookies) as sess:
-                async with sess.get(test_url, proxy=active_proxy, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                    if resp.status == 200:
-                        account.is_valid = True
-                        account.is_disabled = False
-                        account.consecutive_errors = 0
-                        # Clear cooldown if active since Instagram answered OK
-                        account.cooldown_until = 0.0
-                        return True, f"🟢 کاملاً سالم و آزاد (لاگین @{username} معتبر و بدون هیچ محدودیت ساعتی)"
-                    elif resp.status == 429:
-                        account.is_valid = True
-                        if not account.is_cooling_down:
-                            self.mark_rate_limited(account, cooldown_seconds=1800)
-                        rem = account.remaining_cooldown_str
-                        return False, f"⏳ دارای محدودیت ساعتی اینستاگرام (Rate Limit 429)\nکوکی و لاگین @{username} معتبر است، اما اینستاگرام درخواست‌ها را موقتاً به دلیل سقف ساعتی محدود کرده است.\n⏱ زمان باقیمانده تا رفع محدودیت: {rem}"
-                    elif resp.status in (401, 403, 302):
-                        account.is_disabled = True
-                        account.error_reason = "نیاز به ورود مجدد یا چالش امنیتی (Checkpoint/Challenge)"
-                        await self.mark_failed(account, reason="نیاز به ورود مجدد یا چالش امنیتی (Checkpoint/Challenge)", bot=self._bot)
-                        return False, "🔴 نشست منقضی یا نیازمند ورود مجدد (Challenge / Login Required)"
-                    elif resp.status == 400:
-                        if account.is_cooling_down:
-                            return False, f"⏳ اکانت در حال استراحت (محدودیت ساعتی تا {account.remaining_cooldown_str})"
-                        return False, "⚠️ خطای درخواست (HTTP 400)"
-                    else:
-                        if is_logged_in:
-                            if account.is_cooling_down:
-                                return False, f"⏳ لاگین متصل است، اما اکانت در محدودیت ساعتی است ({account.remaining_cooldown_str} مانده)"
-                            return True, f"🟡 متصل به عنوان @{username} (وضعیت API: {resp.status})"
-                        return False, f"⚠️ وضعیت غیرمنتظره: {resp.status}"
-        except asyncio.TimeoutError:
+        username = account.username or account.ds_user_id or "نامشخص"
+
+        if res.get("challenge"):
+            account.is_disabled = True
+            account.error_reason = "چالش امنیتی / نیاز به تایید اکانت (Checkpoint/Challenge)"
+            await self.mark_failed(account, reason=account.error_reason, bot=self._bot)
+            return False, f"🔴 اکانت @{username} دچار چالش امنیتی (Checkpoint/Challenge) شده است — لطفاً در مرورگر تایید و مجدداً کوکی بگیرید."
+
+        if res.get("api_ok"):
+            account.is_valid = True
+            account.is_disabled = False
+            account.error_reason = None
+            account.consecutive_errors = 0
+            account.cooldown_until = 0.0
+            return True, f"🟢 کاملاً سالم و آزاد (اکانت @{username} متصل، معتبر و آماده برای استوری و هایلایت)"
+
+        if res.get("rate_limited"):
+            account.is_valid = True
+            account.is_disabled = False
+            if not account.is_cooling_down:
+                self.mark_rate_limited(account, cooldown_seconds=1800)
+            rem = account.remaining_cooldown_str
+            return False, (
+                f"⏳ دارای محدودیت ساعتی اینستاگرام (Rate Limit 429)\n"
+                f"اکانت @{username} معتبر است اما موقتاً به سقف ساعتی رسیده.\n"
+                f"⏱ زمان باقیمانده تا رفع محدودیت: {rem}"
+            )
+
+        if res.get("logged_in"):
+            account.is_valid = True
+            account.is_disabled = False
+            account.error_reason = None
             if account.is_cooling_down:
-                return False, f"⏳ اکانت در محدودیت ساعتی است ({account.remaining_cooldown_str} مانده) - تایم‌اوت ارتباط"
-            return False, "⏱ خطای تایم‌اوت در ارتباط با سرورهای اینستاگرام"
-        except Exception as e:
+                return False, f"⏳ اکانت @{username} متصل است اما در استراحت ساعتی ({account.remaining_cooldown_str} مانده)"
+            return True, f"🟢 متصل به عنوان @{username} (وضعیت API: {res.get('api_status')})"
+
+        if res.get("error"):
             if account.is_cooling_down:
                 return False, f"⏳ در محدودیت ساعتی ({account.remaining_cooldown_str} مانده)"
-            return False, f"خطای شبکه: {str(e)[:60]}"
+            return False, f"⚠️ خطای شبکه هنگام تست اتصال: {res['error'][:80]}"
+
+        api_st = res.get("api_status")
+        account.is_disabled = True
+        account.error_reason = f"نشست منقضی شده یا نیاز به لاگین مجدد (HTTP {api_st})"
+        await self.mark_failed(account, reason="login_required: " + account.error_reason, bot=self._bot)
+        return False, f"🔴 کوکی منقضی شده یا دسترسی رد شد (HTTP {api_st}) — لطفاً مجدداً در مرورگر وارد شوید و کوکی جدید بگیرید."
 
     def get_status_summary(self) -> Dict[str, Any]:
         """Returns statistics for the admin dashboard."""

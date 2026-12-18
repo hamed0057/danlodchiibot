@@ -25,6 +25,56 @@ _SHORTCODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234
 _IG_WEB_APP_ID = '936619743392459'
 _IG_ASBD_ID = '359341'
 _LOGGED_OUT_POST_DOC_ID = '27130156389949648'
+_HIGHLIGHTS_TRAY_DOC_ID = '8198469583554901'
+_SJS_RE = re.compile(r'<script\b[^>]+\bdata-sjs>(\{.+?\})</script>')
+
+
+def _find_key_recursive(obj: Any, target_key: str):
+    """Yields all values for target_key anywhere inside nested dict/list JSON structures."""
+    if isinstance(obj, dict):
+        if target_key in obj:
+            yield obj[target_key]
+        for v in obj.values():
+            yield from _find_key_recursive(v, target_key)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from _find_key_recursive(item, target_key)
+
+
+def _extract_reels_from_sjs(html_text: str) -> List[Dict[str, Any]]:
+    """
+    Extracts story / highlight reel dicts from Instagram's SSR <script data-sjs> blocks.
+    Handles both xdt_api__v1__feed__reels_media (stories) and
+    xdt_api__v1__feed__reels_media__connection (highlights).
+    """
+    reels: List[Dict[str, Any]] = []
+    if not html_text:
+        return reels
+    for blk in _SJS_RE.findall(html_text):
+        if "reels_media" not in blk:
+            continue
+        try:
+            parsed = json.loads(blk)
+        except Exception:
+            continue
+
+        for val in _find_key_recursive(parsed, "xdt_api__v1__feed__reels_media"):
+            if isinstance(val, dict):
+                rm_list = val.get("reels_media")
+                if isinstance(rm_list, list):
+                    for r in rm_list:
+                        if isinstance(r, dict):
+                            reels.append(r)
+
+        for conn in _find_key_recursive(parsed, "xdt_api__v1__feed__reels_media__connection"):
+            if isinstance(conn, dict):
+                edges = conn.get("edges")
+                if isinstance(edges, list):
+                    for edge in edges:
+                        node = edge.get("node") if isinstance(edge, dict) else None
+                        if isinstance(node, dict):
+                            reels.append(node)
+    return reels
 
 NO_ACCOUNT_STORIES_MSG = (
     "در حال حاضر اکانت اینستاگرام فعالی برای بخش استوری و هایلایت به ربات متصل نیست.\n\n"
@@ -1098,61 +1148,72 @@ class InstagramDownloader:
             logger.debug(f"Cookieless profile embed failed for @{clean_user}: {e}")
         return None
 
-    async def _get_user_info(
+    def _fetch_profile_auth_sync(
         self,
         username: str,
-        session: aiohttp.ClientSession,
-        headers: dict,
-        proxy: Optional[str] = None
-    ) -> Optional[dict]:
-        """Discovers Instagram user metadata via topsearch API reliably with cookies."""
-        import difflib
-        clean_user = username.strip().lstrip('@').lower()
-        search_url = f"https://www.instagram.com/api/v1/web/search/topsearch/?context=blended&query={clean_user}&include_reel=true"
+        cookies: Dict[str, str],
+        proxy_url: Optional[str] = None
+    ) -> Tuple[Optional[Dict[str, Any]], bool, bool]:
+        """
+        Authenticated profile fallback via curl_cffi (for private profiles when cookieless embed fails).
+        Returns (user_info, auth_failed, rate_limited).
+        """
+        clean_user = username.strip().lstrip('@')
+        proxies = self._get_proxies_dict(proxy_url)
         try:
-            async with session.get(search_url, proxy=proxy, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    users = data.get('users', [])
+            with curl_requests.Session(impersonate="chrome") as sess:
+                for k, v in cookies.items():
+                    sess.cookies.set(k, v, domain=".instagram.com")
+                resp = sess.get(
+                    f"https://www.instagram.com/{clean_user}/",
+                    proxies=proxies,
+                    timeout=18,
+                    allow_redirects=True
+                )
+                final_url = str(resp.url or "")
+                if "/accounts/login" in final_url or "/challenge" in final_url or "/checkpoint" in final_url:
+                    return None, True, False
+                if resp.status_code == 429:
+                    return None, False, True
+                if resp.status_code != 200:
+                    return None, False, False
 
-                    for item in users:
-                        u = item.get('user', {})
-                        if u.get('username', '').lower() == clean_user:
-                            return {
-                                'pk': str(u.get('pk') or u.get('id') or ''),
-                                'username': u.get('username'),
-                                'full_name': u.get('full_name', ''),
-                                'profile_pic_url': u.get('profile_pic_url', ''),
-                                'is_private': u.get('is_private', False),
-                                'is_verified': u.get('is_verified', False),
-                                'latest_reel_media': u.get('latest_reel_media'),
-                            }
+                text = resp.text or ""
+                if "Sorry, this page isn't available" in text:
+                    return None, False, False
 
-                    MIN_SIMILARITY = 0.85
-                    best_u = None
-                    best_score = 0.0
-                    for item in users:
-                        u = item.get('user', {})
-                        cand = u.get('username', '').lower()
-                        score = difflib.SequenceMatcher(None, clean_user, cand).ratio()
-                        if score > best_score:
-                            best_score = score
-                            best_u = u
-                    if best_u and best_score >= MIN_SIMILARITY:
-                        cand_u = best_u.get('username', '')
-                        logger.info(f"Topsearch best-match: @{clean_user} -> @{cand_u} (score={best_score:.3f})")
-                        return {
-                            'pk': str(best_u.get('pk') or best_u.get('id') or ''),
-                            'username': cand_u,
-                            'full_name': best_u.get('full_name', ''),
-                            'profile_pic_url': best_u.get('profile_pic_url', ''),
-                            'is_private': best_u.get('is_private', False),
-                            'is_verified': best_u.get('is_verified', False),
-                            'latest_reel_media': best_u.get('latest_reel_media'),
-                        }
+                m_pic = (
+                    re.search(r'"profile_pic_url_hd"\s*:\s*"([^"]+)"', text)
+                    or re.search(r'"profile_pic_url"\s*:\s*"([^"]+)"', text)
+                    or re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', text)
+                )
+                if not m_pic:
+                    return None, False, False
+
+                pic_url = m_pic.group(1).replace('\\u0026', '&').replace('&amp;', '&').replace('\\/', '/')
+                m_name = re.search(r'"full_name"\s*:\s*"([^"]*)"', text)
+                m_priv = re.search(r'"is_private"\s*:\s*(true|false)', text)
+                m_ver = re.search(r'"is_verified"\s*:\s*(true|false)', text)
+                m_uid = re.search(r'"profile_id"\s*:\s*"(\d+)"', text)
+
+                full_name = ""
+                if m_name:
+                    try:
+                        full_name = json.loads(f'"{m_name.group(1)}"')
+                    except Exception:
+                        full_name = m_name.group(1)
+
+                return {
+                    'pk': m_uid.group(1) if m_uid else '',
+                    'username': clean_user,
+                    'full_name': full_name,
+                    'profile_pic_url': pic_url,
+                    'is_private': (m_priv.group(1) == 'true') if m_priv else False,
+                    'is_verified': (m_ver.group(1) == 'true') if m_ver else False,
+                }, False, False
         except Exception as e:
-            logger.warning(f"Error resolving user info via topsearch for {clean_user}: {e}")
-        return None
+            logger.warning(f"Authenticated profile HTML fetch failed for @{clean_user}: {e}")
+        return None, False, False
 
     async def _download_profile_avatar(self, username: str, url: str) -> DownloadResult:
         """Fetches the profile picture for an Instagram account (cookieless-first)."""
@@ -1213,68 +1274,57 @@ class InstagramDownloader:
         except Exception as e:
             logger.warning(f"Cookieless profile embed failed for @{clean_user}: {e}")
 
-        # ── Tier 2: Optional Authenticated Fallback (e.g. for private profiles) ONLY if account is connected ──
+        # ── Tier 2: Optional Authenticated Fallback (e.g. private profiles) via curl_cffi ──
         if account_pool.has_connected_account():
             account = await account_pool.acquire_account()
             if account:
                 cookies = account.get_cookies_dict()
                 active_proxy = account.proxy or settings.INSTAGRAM_PROXY
-                headers = {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-                    'x-ig-app-id': _IG_WEB_APP_ID,
-                    'x-asbd-id': '129477',
-                    'x-ig-www-claim': '0',
-                    'x-requested-with': 'XMLHttpRequest',
-                    'Accept': '*/*',
-                    'Accept-Language': 'en-US,en;q=0.9',
-                    'Referer': f'https://www.instagram.com/{clean_user}/',
-                }
-                if 'csrftoken' in cookies:
-                    headers['x-csrftoken'] = cookies['csrftoken']
-
                 try:
-                    async with aiohttp.ClientSession(headers=headers, cookies=cookies) as session:
-                        u_info = await self._get_user_info(clean_user, session, headers, proxy=active_proxy)
-                        if u_info and u_info.get('username'):
-                            clean_user = u_info['username']
-                        if u_info and u_info.get('profile_pic_url'):
-                            pic_url = u_info['profile_pic_url']
-                            async with session.get(pic_url, proxy=active_proxy, timeout=aiohttp.ClientTimeout(total=20)) as pic_resp:
-                                if pic_resp.status == 200:
-                                    out_file = temp_dir / f"{clean_user}_profile.jpg"
-                                    out_file.write_bytes(await pic_resp.read())
+                    u_info, auth_failed, rate_limited = await loop.run_in_executor(
+                        None, lambda: self._fetch_profile_auth_sync(clean_user, cookies, active_proxy)
+                    )
+                    if rate_limited:
+                        account_pool.mark_rate_limited(account)
+                    elif auth_failed:
+                        await account_pool.mark_failed(account, reason="login_required / challenge during profile fetch")
+                    elif u_info and u_info.get('profile_pic_url'):
+                        pic_bytes = await loop.run_in_executor(
+                            None, lambda u=u_info['profile_pic_url']: self._download_bytes_sync(u)
+                        )
+                        if pic_bytes and len(pic_bytes) > 500:
+                            out_file = temp_dir / f"{clean_user}_profile.jpg"
+                            out_file.write_bytes(pic_bytes)
 
-                                    full_name = u_info.get('full_name', '')
-                                    is_priv = u_info.get('is_private', False)
-                                    is_ver = u_info.get('is_verified', False)
+                            full_name = u_info.get('full_name', '')
+                            is_priv = u_info.get('is_private', False)
+                            is_ver = u_info.get('is_verified', False)
 
-                                    cap_lines = [f"👤 عکس پروفایل: @{clean_user}"]
-                                    if full_name:
-                                        cap_lines.append(f"🏷 نام: {full_name}")
-                                    cap_lines.append(f"{'🔒' if is_priv else '🔓'} نوع پیج: {'خصوصی (Private)' if is_priv else 'عمومی (Public)'}")
-                                    if is_ver:
-                                        cap_lines.append("⭐ وضعیت: تایید شده (تیک آبی)")
-                                    if u_info.get('latest_reel_media'):
-                                        cap_lines.append("📸 این کاربر استوری فعال دارد.")
-                                    caption = "\n".join(cap_lines)
+                            cap_lines = [f"👤 عکس پروفایل: @{clean_user}"]
+                            if full_name:
+                                cap_lines.append(f"🏷 نام: {full_name}")
+                            cap_lines.append(f"{'🔒' if is_priv else '🔓'} نوع پیج: {'خصوصی (Private)' if is_priv else 'عمومی (Public)'}")
+                            if is_ver:
+                                cap_lines.append("⭐ وضعیت: تایید شده (تیک آبی)")
+                            caption = "\n".join(cap_lines)
 
-                                    account_pool.mark_success(account)
-                                    return DownloadResult(
-                                        success=True,
-                                        content_type='profile',
-                                        shortcode=clean_user,
-                                        caption=caption,
-                                        items=[
-                                            DownloadedMedia(
-                                                media_type='photo',
-                                                file_path=out_file,
-                                                file_name=out_file.name,
-                                                file_size=out_file.stat().st_size,
-                                                caption=caption
-                                            )
-                                        ],
-                                        temp_dir=temp_dir
+                            account_pool.mark_success(account)
+                            return DownloadResult(
+                                success=True,
+                                content_type='profile',
+                                shortcode=clean_user,
+                                caption=caption,
+                                items=[
+                                    DownloadedMedia(
+                                        media_type='photo',
+                                        file_path=out_file,
+                                        file_name=out_file.name,
+                                        file_size=out_file.stat().st_size,
+                                        caption=caption
                                     )
+                                ],
+                                temp_dir=temp_dir
+                            )
                 except Exception as e:
                     logger.warning(f"Authenticated profile avatar fallback failed for @{clean_user}: {e}")
 
@@ -1293,20 +1343,119 @@ class InstagramDownloader:
         )
 
     # ------------------------------------------------------------------
-    # STORIES & HIGHLIGHTS (CHECK CONNECTED COOKIE ACCOUNT FIRST)
+    # STORIES & HIGHLIGHTS (2026 curl_cffi Relay data-sjs + fb_dtsg GraphQL)
     # ------------------------------------------------------------------
+    def _fetch_stories_sjs_sync(
+        self,
+        username: str,
+        cookies: Dict[str, str],
+        proxy_url: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Fetches active stories directly from https://www.instagram.com/stories/{username}/
+        SSR data-sjs payload using curl_cffi Chrome TLS impersonation.
+        """
+        clean_user = username.strip().lstrip('@')
+        proxies = self._get_proxies_dict(proxy_url)
+        out: Dict[str, Any] = {
+            "username": clean_user,
+            "items": [],
+            "auth_failed": False,
+            "rate_limited": False,
+            "not_found": False,
+            "is_private": False,
+            "no_stories": False,
+        }
+        try:
+            with curl_requests.Session(impersonate="chrome") as sess:
+                for k, v in cookies.items():
+                    sess.cookies.set(k, v, domain=".instagram.com")
+                resp = sess.get(
+                    f"https://www.instagram.com/stories/{clean_user}/",
+                    proxies=proxies,
+                    timeout=20,
+                    allow_redirects=True
+                )
+                final_url = str(resp.url or "")
+                html_text = resp.text or ""
+
+                if resp.status_code == 429:
+                    out["rate_limited"] = True
+                    return out
+                if "/accounts/login" in final_url or "/challenge" in final_url or "/checkpoint" in final_url or resp.status_code in (401, 403):
+                    out["auth_failed"] = True
+                    return out
+                if resp.status_code == 404 or "Sorry, this page isn't available" in html_text:
+                    out["not_found"] = True
+                    return out
+
+                # If redirected away from /stories/ back to profile page -> either private or no active stories
+                if "/stories/" not in final_url.lower():
+                    if '"is_private":true' in html_text or 'This account is private' in html_text:
+                        out["is_private"] = True
+                    else:
+                        out["no_stories"] = True
+                    return out
+
+                reels = _extract_reels_from_sjs(html_text)
+                if reels:
+                    rm = reels[0]
+                    u_obj = rm.get("user") or {}
+                    if u_obj.get("username"):
+                        out["username"] = u_obj["username"]
+                    if u_obj.get("is_private"):
+                        out["is_private"] = True
+                    out["items"] = rm.get("items") or []
+                    if not out["items"]:
+                        out["no_stories"] = True
+                else:
+                    if '"is_private":true' in html_text:
+                        out["is_private"] = True
+                    else:
+                        out["no_stories"] = True
+        except Exception as e:
+            logger.warning(f"Stories SSR fetch error for @{clean_user}: {e}")
+        return out
+
+    def _download_media_batch_sync(
+        self,
+        entries: List[Tuple[str, str, Path]],
+        cookies: Optional[Dict[str, str]] = None,
+        proxy_url: Optional[str] = None
+    ) -> List[Tuple[str, Path, int]]:
+        """Downloads multiple media files efficiently over a single keep-alive curl_cffi session."""
+        proxies = self._get_proxies_dict(proxy_url)
+        results: List[Tuple[str, Path, int]] = []
+        with curl_requests.Session(impersonate="chrome") as sess:
+            if cookies:
+                for k, v in cookies.items():
+                    sess.cookies.set(k, v, domain=".instagram.com")
+            for m_type, m_url, out_path in entries:
+                try:
+                    resp = sess.get(
+                        m_url,
+                        headers={"Referer": "https://www.instagram.com/"},
+                        proxies=proxies,
+                        timeout=45
+                    )
+                    if resp.status_code == 200 and resp.content and len(resp.content) > 500:
+                        out_path.write_bytes(resp.content)
+                        results.append((m_type, out_path, len(resp.content)))
+                except Exception as e:
+                    logger.warning(f"Failed downloading item {out_path.name}: {e}")
+        return results
+
     async def download_user_stories(
         self,
         username: str,
         target_story_ids: Optional[List[str]] = None
     ) -> DownloadResult:
-        """Fetches active stories using a connected cookie account if available."""
+        """Fetches active stories using a connected cookie account via curl_cffi Relay SSR."""
         clean_user = username.strip().lstrip('@')
         job_id = uuid.uuid4().hex[:10]
         temp_dir = settings.DOWNLOADS_DIR / f"story_{job_id}"
         temp_dir.mkdir(parents=True, exist_ok=True)
 
-        # Check connected account availability FIRST
         is_avail, _ = account_pool.get_availability_status()
         if not is_avail:
             return DownloadResult(
@@ -1333,128 +1482,107 @@ class InstagramDownloader:
 
         cookies = account.get_cookies_dict()
         active_proxy = account.proxy or settings.INSTAGRAM_PROXY
+        loop = asyncio.get_running_loop()
 
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-            'x-ig-app-id': _IG_WEB_APP_ID,
-            'x-asbd-id': '129477',
-            'x-ig-www-claim': '0',
-            'x-requested-with': 'XMLHttpRequest',
-            'Accept': '*/*',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Referer': f'https://www.instagram.com/{clean_user}/',
-        }
-        if 'csrftoken' in cookies:
-            headers['x-csrftoken'] = cookies['csrftoken']
+        res_data = await loop.run_in_executor(
+            None, lambda: self._fetch_stories_sjs_sync(clean_user, cookies, active_proxy)
+        )
 
-        items: List[DownloadedMedia] = []
-        is_private_page = False
-        target_user_id: Optional[str] = None
-        auth_failed = False
-
-        if cookies:
-            try:
-                async with aiohttp.ClientSession(headers=headers, cookies=cookies) as session:
-                    u_info = await self._get_user_info(clean_user, session, headers, proxy=active_proxy)
-                    if u_info and u_info.get('username'):
-                        resolved_username = u_info['username']
-                        if resolved_username.lower() != clean_user.lower():
-                            logger.info(f"Resolved username: @{clean_user} -> @{resolved_username}")
-                        clean_user = resolved_username
-                    target_user_id = u_info.get('pk') if u_info else None
-                    if u_info and u_info.get('is_private'):
-                        is_private_page = True
-
-                    if target_user_id:
-                        stories_api = f"https://www.instagram.com/api/v1/feed/reels_media/?reel_ids={target_user_id}"
-                        async with session.get(stories_api, proxy=active_proxy, timeout=aiohttp.ClientTimeout(total=20)) as s_resp:
-                            if s_resp.status == 200:
-                                s_data = await s_resp.json()
-                                reels_media = s_data.get('reels_media', [])
-                                if reels_media and 'items' in reels_media[0]:
-                                    story_items = reels_media[0]['items']
-
-                                    if target_story_ids == ['__NEWEST__'] and story_items:
-                                        story_items = [story_items[-1]]
-                                    elif target_story_ids:
-                                        matching = [s for s in story_items if str(s.get('id') or s.get('pk') or '') in target_story_ids]
-                                        if matching:
-                                            story_items = matching
-                                        elif story_items:
-                                            story_items = [story_items[-1]]
-
-                                    for idx, s_item in enumerate(story_items, 1):
-                                        is_video = (s_item.get('media_type') == 2)
-                                        file_url = None
-                                        if is_video:
-                                            bv = _pick_best_video(s_item.get('video_versions') or [])
-                                            file_url = bv['url'] if bv else None
-                                        else:
-                                            bi = _pick_best_image((s_item.get('image_versions2') or {}).get('candidates') or [])
-                                            file_url = bi['url'] if bi else None
-
-                                        if file_url:
-                                            ext = ".mp4" if is_video else ".jpg"
-                                            out_file = temp_dir / f"story_{clean_user}_{idx}{ext}"
-                                            async with session.get(file_url, proxy=active_proxy, timeout=aiohttp.ClientTimeout(total=30)) as f_resp:
-                                                if f_resp.status == 200:
-                                                    out_file.write_bytes(await f_resp.read())
-                                                    mp3_path = None
-                                                    if is_video and len(story_items) == 1:
-                                                        mp3_path = await extract_audio_from_video(out_file)
-                                                    items.append(DownloadedMedia(
-                                                        media_type='video' if is_video else 'photo',
-                                                        file_path=out_file,
-                                                        file_name=out_file.name,
-                                                        file_size=out_file.stat().st_size,
-                                                        caption=f"📸 استوری {idx} از @{clean_user}",
-                                                        audio_path=mp3_path
-                                                    ))
-                            elif s_resp.status == 429:
-                                account_pool.mark_rate_limited(account)
-                            elif s_resp.status in (401, 403):
-                                auth_failed = True
-                                await account_pool.mark_failed(account, reason=f"login_required (HTTP {s_resp.status})")
-            except Exception as e:
-                logger.warning(f"Direct story API failed for {clean_user}: {e}")
-
-        # Attempt 2: yt-dlp with cookies ONLY if target_user_id could not be resolved and account didn't fail auth
-        if not items and not is_private_page and not target_user_id and not auth_failed:
-            story_url = f"https://www.instagram.com/stories/{clean_user}/"
-            ydl_opts = self._get_ydl_opts(temp_dir, account=account, use_cookies=True)
-            loop = asyncio.get_running_loop()
-            try:
-                info = await loop.run_in_executor(None, lambda: self._extract_info(story_url, ydl_opts))
-                if info:
-                    res = await self._process_extracted_info(info, temp_dir, 'story', clean_user)
-                    if res.success and res.items:
-                        items = res.items
-            except Exception as e:
-                logger.warning(f"yt-dlp story fallback failed for {clean_user}: {e}")
-
-        if items:
-            account_pool.mark_success(account)
-            caption_text = (
-                f"📸 استوری جدید @{clean_user}" if (target_story_ids and len(items) == 1)
-                else (f"📸 {len(items)} استوری جدید @{clean_user}" if target_story_ids
-                else f"📸 استوری‌های فعال @{clean_user} ({len(items)} استوری)")
-            )
+        if res_data["rate_limited"]:
+            account_pool.mark_rate_limited(account)
             return DownloadResult(
-                success=True,
+                success=False,
                 content_type='story',
                 shortcode=clean_user,
-                caption=caption_text,
-                items=items,
-                temp_dir=temp_dir
+                caption=None,
+                error_message="اکانت متصل به دلیل محدودیت ساعتی اینستاگرام موقتاً در حال استراحت است. لطفاً دقایقی دیگر تلاش کنید.",
+                temp_dir=temp_dir,
+                non_retryable=True
             )
 
-        if auth_failed:
-            err = NO_ACCOUNT_STORIES_MSG
-        elif is_private_page:
+        if res_data["auth_failed"]:
+            await account_pool.mark_failed(account, reason="login_required / challenge during stories fetch")
+            return DownloadResult(
+                success=False,
+                content_type='story',
+                shortcode=clean_user,
+                caption=None,
+                error_message=NO_ACCOUNT_STORIES_MSG,
+                temp_dir=temp_dir,
+                non_retryable=True
+            )
+
+        clean_user = res_data["username"] or clean_user
+        story_items = res_data["items"]
+
+        if story_items:
+            if target_story_ids == ['__NEWEST__']:
+                story_items = [story_items[-1]]
+            elif target_story_ids:
+                matching = [
+                    s for s in story_items
+                    if str(s.get('id') or s.get('pk') or '') in target_story_ids
+                    or str(s.get('pk') or '') in target_story_ids
+                    or str(s.get('id') or '').split('_')[0] in target_story_ids
+                ]
+                story_items = matching if matching else [story_items[-1]]
+
+            download_plan: List[Tuple[str, str, Path]] = []
+            for idx, s_item in enumerate(story_items, 1):
+                is_video = (s_item.get('media_type') == 2) or bool(s_item.get('video_versions'))
+                file_url = None
+                if is_video:
+                    bv = _pick_best_video(s_item.get('video_versions') or [])
+                    file_url = bv['url'] if bv else None
+                else:
+                    bi = _pick_best_image((s_item.get('image_versions2') or {}).get('candidates') or [])
+                    file_url = bi['url'] if bi else None
+
+                if file_url:
+                    ext = ".mp4" if is_video else ".jpg"
+                    out_file = temp_dir / f"story_{clean_user}_{idx}{ext}"
+                    download_plan.append(('video' if is_video else 'photo', file_url, out_file))
+
+            downloaded = await loop.run_in_executor(
+                None, lambda: self._download_media_batch_sync(download_plan, cookies=cookies, proxy_url=active_proxy)
+            )
+
+            items: List[DownloadedMedia] = []
+            for idx, (m_type, out_file, fsize) in enumerate(downloaded, 1):
+                mp3_path = None
+                if m_type == 'video' and len(downloaded) == 1:
+                    mp3_path = await extract_audio_from_video(out_file)
+                items.append(DownloadedMedia(
+                    media_type=m_type,
+                    file_path=out_file,
+                    file_name=out_file.name,
+                    file_size=fsize,
+                    caption=f"📸 استوری {idx} از @{clean_user}",
+                    audio_path=mp3_path
+                ))
+
+            if items:
+                account_pool.mark_success(account)
+                caption_text = (
+                    f"📸 استوری جدید @{clean_user}" if (target_story_ids and len(items) == 1)
+                    else (f"📸 {len(items)} استوری جدید @{clean_user}" if target_story_ids
+                    else f"📸 استوری‌های فعال @{clean_user} ({len(items)} استوری)")
+                )
+                return DownloadResult(
+                    success=True,
+                    content_type='story',
+                    shortcode=clean_user,
+                    caption=caption_text,
+                    items=items,
+                    temp_dir=temp_dir
+                )
+
+        if res_data["is_private"]:
             err = f"پیج @{clean_user} خصوصی (Private) است و امکان مشاهده استوری‌های آن وجود ندارد."
-        elif not target_user_id:
+        elif res_data["not_found"]:
             err = f"پیج @{clean_user} در اینستاگرام یافت نشد.\n💡 لطفاً از صحیح بودن املای آیدی پیج اطمینان حاصل کنید."
         else:
+            account_pool.mark_success(account)
             err = f"کاربر @{clean_user} در حال حاضر هیچ استوری فعالی ندارد."
 
         return DownloadResult(
@@ -1466,6 +1594,111 @@ class InstagramDownloader:
             temp_dir=temp_dir,
             non_retryable=True
         )
+
+    def _fetch_highlights_tray_sync(
+        self,
+        username: str,
+        cookies: Dict[str, str],
+        proxy_url: Optional[str] = None
+    ) -> Tuple[List[Dict[str, Any]], bool, bool]:
+        """
+        Fetches a user's highlights tray using curl_cffi + logged-in GraphQL
+        (PolarisProfileStoryHighlightsTrayContentQuery with fb_dtsg & lsd).
+        Returns (highlights_list, auth_failed, rate_limited).
+        """
+        clean_user = username.strip().lstrip('@')
+        proxies = self._get_proxies_dict(proxy_url)
+        highlights: List[Dict[str, Any]] = []
+
+        try:
+            with curl_requests.Session(impersonate="chrome") as sess:
+                for k, v in cookies.items():
+                    sess.cookies.set(k, v, domain=".instagram.com")
+
+                prof_resp = sess.get(
+                    f"https://www.instagram.com/{clean_user}/",
+                    proxies=proxies,
+                    timeout=18,
+                    allow_redirects=True
+                )
+                final_url = str(prof_resp.url or "")
+                html_text = prof_resp.text or ""
+
+                if prof_resp.status_code == 429:
+                    return [], False, True
+                if "/accounts/login" in final_url or "/challenge" in final_url or "/checkpoint" in final_url or prof_resp.status_code in (401, 403):
+                    return [], True, False
+                if prof_resp.status_code != 200 or "Sorry, this page isn't available" in html_text:
+                    return [], False, False
+
+                uid_m = re.search(r'"profile_id"\s*:\s*"(\d+)"', html_text)
+                if not uid_m:
+                    # Fallback to embed owner_id
+                    emb = self._fetch_profile_via_embed_sync(clean_user)
+                    target_uid = emb.get('pk') if emb else None
+                else:
+                    target_uid = uid_m.group(1)
+
+                if not target_uid:
+                    return [], False, False
+
+                lsd_m = re.search(r'\["LSD",\[\],\{"token":"([^"]+)"', html_text) or re.search(r'"l":"([^"]+)"', html_text)
+                dtsg_m = re.search(r'\["DTSGInitialData",\[\],\{"token":"([^"]+)"', html_text) or re.search(r'"dtsg":\{"token":"([^"]+)"', html_text)
+                lsd = lsd_m.group(1) if lsd_m else ""
+                dtsg = dtsg_m.group(1) if dtsg_m else ""
+                csrf = sess.cookies.get("csrftoken") or cookies.get("csrftoken", "")
+
+                gql_resp = sess.post(
+                    "https://www.instagram.com/graphql/query",
+                    headers={
+                        "X-IG-App-ID": _IG_WEB_APP_ID,
+                        "X-ASBD-ID": _IG_ASBD_ID,
+                        "X-FB-Friendly-Name": "PolarisProfileStoryHighlightsTrayContentQuery",
+                        "X-CSRFToken": csrf,
+                        "X-FB-LSD": lsd,
+                        "Origin": "https://www.instagram.com",
+                        "Referer": f"https://www.instagram.com/{clean_user}/",
+                        "Accept": "*/*",
+                    },
+                    data={
+                        "av": cookies.get("ds_user_id", "0"),
+                        "__d": "www",
+                        "__user": "0",
+                        "__a": "1",
+                        "fb_dtsg": dtsg,
+                        "lsd": lsd,
+                        "fb_api_caller_class": "RelayModern",
+                        "fb_api_req_friendly_name": "PolarisProfileStoryHighlightsTrayContentQuery",
+                        "variables": json.dumps({"user_id": str(target_uid)}, separators=(",", ":")),
+                        "server_timestamps": "true",
+                        "doc_id": _HIGHLIGHTS_TRAY_DOC_ID,
+                    },
+                    proxies=proxies,
+                    timeout=18
+                )
+                if gql_resp.status_code == 429:
+                    return [], False, True
+                if gql_resp.status_code in (401, 403):
+                    return [], True, False
+                if gql_resp.status_code == 200 and (gql_resp.text or "").strip().startswith("{"):
+                    data = gql_resp.json()
+                    edges = ((data.get("data") or {}).get("highlights") or {}).get("edges") or []
+                    for edge in edges:
+                        node = edge.get("node") if isinstance(edge, dict) else None
+                        if not isinstance(node, dict) or not node.get("id"):
+                            continue
+                        cover_url = ((node.get("cover_media") or {}).get("cropped_image_version") or {}).get("url")
+                        highlights.append({
+                            "id": str(node.get("id")),
+                            "title": node.get("title") or "هایلایت",
+                            "cover_url": cover_url,
+                            "media_count": int(node.get("media_count") or 0),
+                            "user": clean_user,
+                        })
+        except Exception as e:
+            logger.warning(f"Failed to fetch highlights tray for @{clean_user}: {e}")
+
+        return highlights, False, False
 
     async def get_user_highlights(self, username: str) -> List[Dict[str, Any]]:
         """Fetches the list of highlights for an Instagram user (requires connected cookie account)."""
@@ -1479,47 +1712,77 @@ class InstagramDownloader:
 
         cookies = account.get_cookies_dict()
         active_proxy = account.proxy or settings.INSTAGRAM_PROXY
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-            'x-ig-app-id': _IG_WEB_APP_ID,
-            'x-asbd-id': '129477',
-            'x-ig-www-claim': '0',
-            'x-requested-with': 'XMLHttpRequest',
-            'Accept': '*/*',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Referer': f'https://www.instagram.com/{clean_user}/',
-        }
-        if 'csrftoken' in cookies:
-            headers['x-csrftoken'] = cookies['csrftoken']
+        loop = asyncio.get_running_loop()
 
-        highlights = []
-        try:
-            async with aiohttp.ClientSession(headers=headers, cookies=cookies) as session:
-                u_info = await self._get_user_info(clean_user, session, headers, proxy=active_proxy)
-                target_user_id = u_info.get('pk') if u_info else None
-                if target_user_id:
-                    tray_url = f"https://www.instagram.com/api/v1/highlights/{target_user_id}/highlights_tray/"
-                    async with session.get(tray_url, proxy=active_proxy, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                        if resp.status == 200:
-                            data = await resp.json()
-                            tray = data.get('tray', [])
-                            for it in tray:
-                                cover_url = it.get('cover_media', {}).get('cropped_image_version', {}).get('url')
-                                highlights.append({
-                                    'id': str(it.get('id', '')),
-                                    'title': it.get('title', 'هایلایت'),
-                                    'cover_url': cover_url,
-                                    'media_count': it.get('media_count', 0),
-                                    'user': clean_user
-                                })
-                            account_pool.mark_success(account)
-                        elif resp.status == 429:
-                            account_pool.mark_rate_limited(account)
-                        elif resp.status in (401, 403):
-                            await account_pool.mark_failed(account, reason=f"login_required (HTTP {resp.status})")
-        except Exception as e:
-            logger.warning(f"Failed to fetch highlights for {clean_user}: {e}")
+        highlights, auth_failed, rate_limited = await loop.run_in_executor(
+            None, lambda: self._fetch_highlights_tray_sync(clean_user, cookies, active_proxy)
+        )
+        if rate_limited:
+            account_pool.mark_rate_limited(account)
+        elif auth_failed:
+            await account_pool.mark_failed(account, reason="login_required / challenge during highlights tray")
+        elif highlights:
+            account_pool.mark_success(account)
         return highlights
+
+    def _fetch_highlight_sjs_sync(
+        self,
+        highlight_id: str,
+        cookies: Dict[str, str],
+        proxy_url: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Fetches all stories in an Instagram highlight from /stories/highlights/{numeric_id}/
+        SSR data-sjs payload using curl_cffi Chrome TLS impersonation.
+        """
+        numeric_id = highlight_id.split(":")[-1].strip()
+        proxies = self._get_proxies_dict(proxy_url)
+        out: Dict[str, Any] = {
+            "title": "هایلایت",
+            "owner_username": "",
+            "items": [],
+            "auth_failed": False,
+            "rate_limited": False,
+        }
+        try:
+            with curl_requests.Session(impersonate="chrome") as sess:
+                for k, v in cookies.items():
+                    sess.cookies.set(k, v, domain=".instagram.com")
+                resp = sess.get(
+                    f"https://www.instagram.com/stories/highlights/{numeric_id}/",
+                    proxies=proxies,
+                    timeout=22,
+                    allow_redirects=True
+                )
+                final_url = str(resp.url or "")
+                html_text = resp.text or ""
+
+                if resp.status_code == 429:
+                    out["rate_limited"] = True
+                    return out
+                if "/accounts/login" in final_url or "/challenge" in final_url or "/checkpoint" in final_url or resp.status_code in (401, 403):
+                    out["auth_failed"] = True
+                    return out
+                if resp.status_code != 200:
+                    return out
+
+                reels = _extract_reels_from_sjs(html_text)
+                target_reel = None
+                expected_id = f"highlight:{numeric_id}"
+                for r in reels:
+                    if str(r.get("id") or "") == expected_id:
+                        target_reel = r
+                        break
+                if not target_reel and reels:
+                    target_reel = reels[0]
+
+                if target_reel:
+                    out["title"] = target_reel.get("title") or "هایلایت"
+                    out["owner_username"] = (target_reel.get("user") or {}).get("username") or ""
+                    out["items"] = target_reel.get("items") or []
+        except Exception as e:
+            logger.warning(f"Highlight SSR fetch error for {highlight_id}: {e}")
+        return out
 
     async def download_highlight(self, highlight_id: str) -> DownloadResult:
         """Downloads all stories inside an Instagram highlight (requires connected cookie account)."""
@@ -1555,95 +1818,97 @@ class InstagramDownloader:
 
         cookies = account.get_cookies_dict()
         active_proxy = account.proxy or settings.INSTAGRAM_PROXY
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-            'x-ig-app-id': _IG_WEB_APP_ID,
-            'x-asbd-id': '129477',
-            'x-ig-www-claim': '0',
-            'x-requested-with': 'XMLHttpRequest',
-            'Accept': '*/*',
-            'Accept-Language': 'en-US,en;q=0.9',
-        }
-        if 'csrftoken' in cookies:
-            headers['x-csrftoken'] = cookies['csrftoken']
+        loop = asyncio.get_running_loop()
 
-        items: List[DownloadedMedia] = []
-        highlight_title = "هایلایت"
-        owner_username = ""
-        auth_failed = False
+        res_data = await loop.run_in_executor(
+            None, lambda: self._fetch_highlight_sjs_sync(h_id, cookies, active_proxy)
+        )
 
-        try:
-            endpoint = f"https://www.instagram.com/api/v1/feed/reels_media/?reel_ids={h_id}"
-            async with aiohttp.ClientSession(headers=headers, cookies=cookies) as session:
-                async with session.get(endpoint, proxy=active_proxy, timeout=aiohttp.ClientTimeout(total=25)) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        reels = data.get('reels', {}) or {}
-                        reels_media = data.get('reels_media', []) or []
-
-                        target_reel = reels.get(h_id) if reels else (reels_media[0] if reels_media else None)
-                        if not target_reel and reels:
-                            target_reel = list(reels.values())[0]
-
-                        if target_reel:
-                            highlight_title = target_reel.get('title', 'هایلایت')
-                            owner_username = target_reel.get('user', {}).get('username', '')
-                            story_items = target_reel.get('items', [])
-
-                            for idx, s_item in enumerate(story_items, 1):
-                                is_video = (s_item.get('media_type') == 2)
-                                file_url = None
-                                if is_video:
-                                    bv = _pick_best_video(s_item.get('video_versions') or [])
-                                    file_url = bv['url'] if bv else None
-                                else:
-                                    bi = _pick_best_image((s_item.get('image_versions2') or {}).get('candidates') or [])
-                                    file_url = bi['url'] if bi else None
-
-                                if file_url:
-                                    ext = ".mp4" if is_video else ".jpg"
-                                    out_file = temp_dir / f"hl_{idx}{ext}"
-                                    async with session.get(file_url, proxy=active_proxy, timeout=aiohttp.ClientTimeout(total=30)) as f_resp:
-                                        if f_resp.status == 200:
-                                            out_file.write_bytes(await f_resp.read())
-                                            mp3_path = None
-                                            if is_video and len(story_items) == 1:
-                                                mp3_path = await extract_audio_from_video(out_file)
-                                            items.append(DownloadedMedia(
-                                                media_type='video' if is_video else 'photo',
-                                                file_path=out_file,
-                                                file_name=out_file.name,
-                                                file_size=out_file.stat().st_size,
-                                                caption=f"🌟 هایلایت «{highlight_title}»\nاستوری {idx} از @{owner_username}" if owner_username else f"🌟 هایلایت «{highlight_title}» (استوری {idx})",
-                                                audio_path=mp3_path
-                                            ))
-                        account_pool.mark_success(account)
-                    elif resp.status == 429:
-                        account_pool.mark_rate_limited(account)
-                    elif resp.status in (401, 403):
-                        auth_failed = True
-                        await account_pool.mark_failed(account, reason=f"login_required (HTTP {resp.status})")
-        except Exception as e:
-            logger.warning(f"Error downloading highlight {h_id}: {e}")
-
-        if items:
-            user_tag = f" @{owner_username}" if owner_username else ""
-            caption_text = f"🌟 هایلایت «{highlight_title}»{user_tag} ({len(items)} استوری)"
+        if res_data["rate_limited"]:
+            account_pool.mark_rate_limited(account)
             return DownloadResult(
-                success=True,
+                success=False,
                 content_type='highlight',
                 shortcode=h_id,
-                caption=caption_text,
-                items=items,
-                temp_dir=temp_dir
+                caption=None,
+                error_message="اکانت متصل به دلیل محدودیت ساعتی اینستاگرام موقتاً در حال استراحت است. لطفاً دقایقی دیگر تلاش کنید.",
+                temp_dir=temp_dir,
+                non_retryable=True
             )
+
+        if res_data["auth_failed"]:
+            await account_pool.mark_failed(account, reason="login_required / challenge during highlight fetch")
+            return DownloadResult(
+                success=False,
+                content_type='highlight',
+                shortcode=h_id,
+                caption=None,
+                error_message=NO_ACCOUNT_STORIES_MSG,
+                temp_dir=temp_dir,
+                non_retryable=True
+            )
+
+        highlight_title = res_data["title"]
+        owner_username = res_data["owner_username"]
+        story_items = res_data["items"]
+
+        if story_items:
+            download_plan: List[Tuple[str, str, Path]] = []
+            for idx, s_item in enumerate(story_items, 1):
+                is_video = (s_item.get('media_type') == 2) or bool(s_item.get('video_versions'))
+                file_url = None
+                if is_video:
+                    bv = _pick_best_video(s_item.get('video_versions') or [])
+                    file_url = bv['url'] if bv else None
+                else:
+                    bi = _pick_best_image((s_item.get('image_versions2') or {}).get('candidates') or [])
+                    file_url = bi['url'] if bi else None
+
+                if file_url:
+                    ext = ".mp4" if is_video else ".jpg"
+                    out_file = temp_dir / f"hl_{idx}{ext}"
+                    download_plan.append(('video' if is_video else 'photo', file_url, out_file))
+
+            downloaded = await loop.run_in_executor(
+                None, lambda: self._download_media_batch_sync(download_plan, cookies=cookies, proxy_url=active_proxy)
+            )
+
+            items: List[DownloadedMedia] = []
+            for idx, (m_type, out_file, fsize) in enumerate(downloaded, 1):
+                mp3_path = None
+                if m_type == 'video' and len(downloaded) == 1:
+                    mp3_path = await extract_audio_from_video(out_file)
+                items.append(DownloadedMedia(
+                    media_type=m_type,
+                    file_path=out_file,
+                    file_name=out_file.name,
+                    file_size=fsize,
+                    caption=(
+                        f"🌟 هایلایت «{highlight_title}»\nاستوری {idx} از @{owner_username}"
+                        if owner_username else f"🌟 هایلایت «{highlight_title}» (استوری {idx})"
+                    ),
+                    audio_path=mp3_path
+                ))
+
+            if items:
+                account_pool.mark_success(account)
+                user_tag = f" @{owner_username}" if owner_username else ""
+                caption_text = f"🌟 هایلایت «{highlight_title}»{user_tag} ({len(items)} استوری)"
+                return DownloadResult(
+                    success=True,
+                    content_type='highlight',
+                    shortcode=h_id,
+                    caption=caption_text,
+                    items=items,
+                    temp_dir=temp_dir
+                )
 
         return DownloadResult(
             success=False,
             content_type='highlight',
             shortcode=h_id,
             caption=None,
-            error_message=NO_ACCOUNT_STORIES_MSG if auth_failed else "دریافت هایلایت ناموفق بود. ممکن است هایلایت حذف شده یا پیج خصوصی باشد.",
+            error_message="دریافت هایلایت ناموفق بود. ممکن است هایلایت حذف شده یا پیج خصوصی باشد.",
             temp_dir=temp_dir,
             non_retryable=True
         )
@@ -1660,46 +1925,26 @@ class InstagramDownloader:
 
         cookies = account.get_cookies_dict()
         active_proxy = account.proxy or settings.INSTAGRAM_PROXY
+        loop = asyncio.get_running_loop()
 
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-            'x-ig-app-id': _IG_WEB_APP_ID,
-            'x-asbd-id': '129477',
-            'x-ig-www-claim': '0',
-            'x-requested-with': 'XMLHttpRequest',
-            'Accept': '*/*',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Referer': f'https://www.instagram.com/{clean_user}/',
-        }
-        if 'csrftoken' in cookies:
-            headers['x-csrftoken'] = cookies['csrftoken']
+        res_data = await loop.run_in_executor(
+            None, lambda: self._fetch_stories_sjs_sync(clean_user, cookies, active_proxy)
+        )
+        if res_data["rate_limited"]:
+            account_pool.mark_rate_limited(account)
+            return []
+        if res_data["auth_failed"]:
+            await account_pool.mark_failed(account, reason="login_required / challenge during story monitor check")
+            return []
 
         story_ids: List[str] = []
-        if cookies:
-            try:
-                async with aiohttp.ClientSession(headers=headers, cookies=cookies) as session:
-                    u_info = await self._get_user_info(clean_user, session, headers, proxy=active_proxy)
-                    target_user_id = u_info.get('pk') if u_info else None
-                    if target_user_id:
-                        stories_api = f"https://www.instagram.com/api/v1/feed/reels_media/?reel_ids={target_user_id}"
-                        async with session.get(stories_api, proxy=active_proxy, timeout=aiohttp.ClientTimeout(total=15)) as s_resp:
-                            if s_resp.status == 200:
-                                s_data = await s_resp.json()
-                                reels_media = s_data.get('reels_media', [])
-                                if reels_media and 'items' in reels_media[0]:
-                                    for it in reels_media[0]['items']:
-                                        s_id = str(it.get('id') or it.get('pk') or '')
-                                        if s_id:
-                                            story_ids.append(s_id)
-                                account_pool.mark_success(account)
-                                return story_ids
-                            elif s_resp.status == 429:
-                                account_pool.mark_rate_limited(account)
-                            elif s_resp.status in (401, 403):
-                                await account_pool.mark_failed(account, reason=f"login_required (HTTP {s_resp.status})")
-            except Exception as e:
-                logger.warning(f"Failed to check active story IDs for {clean_user}: {e}")
+        for it in res_data["items"]:
+            s_id = str(it.get("id") or it.get("pk") or "")
+            if s_id:
+                story_ids.append(s_id)
 
+        if not res_data["not_found"]:
+            account_pool.mark_success(account)
         return story_ids
 
 
