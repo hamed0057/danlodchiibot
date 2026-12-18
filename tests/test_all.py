@@ -477,10 +477,13 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
             try:
                 # Seed a minimal valid SQLite database with a users table
                 sample_db = tmp_dir / "bot.db"
-                with sqlite3.connect(str(sample_db)) as conn:
+                conn = sqlite3.connect(str(sample_db))
+                try:
                     conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, telegram_id INTEGER)")
                     conn.execute("INSERT INTO users (telegram_id) VALUES (123456)")
                     conn.commit()
+                finally:
+                    conn.close()
 
                 zip_path = backup_mod.create_backup_zip()
                 self.assertTrue(zip_path.exists())

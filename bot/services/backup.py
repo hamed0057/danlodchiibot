@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import closing
 import json
 import logging
 import os
@@ -43,8 +44,8 @@ def create_backup_zip(output_path: Optional[Path] = None) -> Path:
         db_path = settings.DATA_DIR / "bot.db"
         temp_db_path = temp_extract_dir / "bot.db"
         if db_path.exists():
-            with sqlite3.connect(str(db_path)) as src_conn:
-                with sqlite3.connect(str(temp_db_path)) as dst_conn:
+            with closing(sqlite3.connect(str(db_path))) as src_conn:
+                with closing(sqlite3.connect(str(temp_db_path))) as dst_conn:
                     src_conn.backup(dst_conn)
             db_size = temp_db_path.stat().st_size
         else:
@@ -113,7 +114,7 @@ def restore_backup_zip(zip_path: Path) -> Tuple[bool, str]:
 
         # Quick test on the extracted SQLite db
         try:
-            with sqlite3.connect(str(restored_db)) as test_conn:
+            with closing(sqlite3.connect(str(restored_db))) as test_conn:
                 cursor = test_conn.cursor()
                 cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
                 tables = [row[0] for row in cursor.fetchall()]
