@@ -1,0 +1,17 @@
+[Unit]
+Description=Danlodchii Instagram Downloader Telegram Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/danlodchiibot
+ExecStart=/opt/danlodchiibot/venv/bin/python -m bot.main
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/opt/danlodchiibot/.env
+
+[Install]
+WantedBy=multi-user.target

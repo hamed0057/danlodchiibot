@@ -1,0 +1,520 @@
+import asyncio
+import os
+import sys
+import unittest
+from pathlib import Path
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Ensure tests run on an isolated test database
+test_db_path = Path(__file__).resolve().parent.parent / "data" / "test_bot.db"
+os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{test_db_path}"
+
+from bot.config import settings
+settings.DATABASE_URL = f"sqlite+aiosqlite:///{test_db_path}"
+
+import bot.database.session as db_session
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+db_session.engine = create_async_engine(settings.DATABASE_URL, echo=False, future=True)
+db_session.async_session_maker = async_sessionmaker(
+    bind=db_session.engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+    autocommit=False,
+    autoflush=False
+)
+
+from bot.database.session import init_db, get_db_session
+from bot.database import crud
+from bot.downloader.extractor import extract_instagram_url, parse_instagram_url
+from bot.downloader.audio import extract_audio_from_video
+from bot.queue.job import DownloadJob, JobStatus
+import imageio_ffmpeg
+import psutil
+
+class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        await init_db()
+
+    async def test_01_url_extractor_and_parser(self):
+        """Test URL parsing and content type detection."""
+        # 1. Reel
+        reel_url = "https://www.instagram.com/reel/C45abc123/?igsh=MzRlODBiNWFlZA=="
+        clean = extract_instagram_url(f"Check out this cool video: {reel_url}")
+        self.assertIsNotNone(clean)
+        ctype, code = parse_instagram_url(clean)
+        self.assertEqual(ctype, "reel")
+        self.assertEqual(code, "C45abc123")
+
+        # 2. Post
+        post_url = "https://instagram.com/p/Cz9876543/"
+        ctype, code = parse_instagram_url(post_url)
+        self.assertEqual(ctype, "post")
+        self.assertEqual(code, "Cz9876543")
+
+        # 3. Profile
+        profile_url = "https://www.instagram.com/cristiano"
+        ctype, code = parse_instagram_url(profile_url)
+        self.assertEqual(ctype, "profile")
+        self.assertEqual(code, "cristiano")
+
+        # 4. Story
+        story_url = "https://www.instagram.com/stories/some_user/33123456789/"
+        ctype, code = parse_instagram_url(story_url)
+        self.assertEqual(ctype, "story")
+        self.assertEqual(code, "some_user_33123456789")
+
+    async def test_02_user_and_quota_consumption(self):
+        """Test user registration, permanent daily quota from referrals, and daily reset renewal."""
+        import random
+        test_uid = random.randint(10000000, 99999999)
+        async with get_db_session() as session:
+            user, is_new = await crud.get_or_create_user(
+                session=session,
+                telegram_id=test_uid,
+                username=f"testuser_{test_uid}",
+                first_name="Test",
+                default_daily_quota=2
+            )
+            self.assertEqual(user.daily_quota, 2)
+            self.assertEqual(user.referral_quota, 0)
+            self.assertEqual(crud.get_user_max_daily_quota(user, default_daily_quota=2), 2)
+
+            # Consume 1st quota
+            has_q = await crud.consume_download_quota(session, test_uid, default_daily=2)
+            self.assertTrue(has_q)
+            self.assertEqual(user.daily_quota, 1)
+
+            # Consume 2nd quota
+            has_q = await crud.consume_download_quota(session, test_uid, default_daily=2)
+            self.assertTrue(has_q)
+            self.assertEqual(user.daily_quota, 0)
+
+            # Consume 3rd quota (should fail because daily_quota is 0)
+            has_q = await crud.consume_download_quota(session, test_uid, default_daily=2)
+            self.assertFalse(has_q)
+
+            # Now award user 10 referrals (each +10 daily quota -> +100 permanent daily quota!)
+            for i in range(10):
+                dummy_inv_id = random.randint(100000000, 999999999)
+                await crud.process_referral_award(session, invited_id=dummy_inv_id, referrer_id=test_uid, reward_amount=10)
+
+            # Verify referral_quota is now 100
+            self.assertEqual(user.referral_quota, 100)
+            # Max daily quota is now base (2) + referrals (100) = 102!
+            self.assertEqual(crud.get_user_max_daily_quota(user, default_daily_quota=2), 102)
+
+            # Simulate next day daily reset
+            user.daily_reset_date = "2020-01-01"
+            has_reset = await crud.check_and_reset_daily_quota(session, user, default_daily_quota=2)
+            self.assertTrue(has_reset)
+            # Quota renewed to full 102 daily limit!
+            self.assertEqual(user.daily_quota, 102)
+            # Referral bonus is NOT consumed or wiped
+            self.assertEqual(user.referral_quota, 100)
+
+    async def test_03_referral_anti_cheat(self):
+        """Test anti-cheat referral validation."""
+        import random
+        ref_id = random.randint(10000000, 49999999)
+        invited_id = random.randint(50000000, 99999999)
+
+        async with get_db_session() as session:
+            # Register referrer
+            await crud.get_or_create_user(session, telegram_id=ref_id, username=f"ref_{ref_id}")
+            
+            # 1. Self-referral attempt
+            awarded = await crud.process_referral_award(session, invited_id=ref_id, referrer_id=ref_id)
+            self.assertFalse(awarded)
+
+            # 2. Legitimate referral
+            awarded = await crud.process_referral_award(session, invited_id=invited_id, referrer_id=ref_id, reward_amount=5)
+            self.assertTrue(awarded)
+
+            # Check referrer balance
+            referrer = await crud.get_user_by_id(session, ref_id)
+            self.assertEqual(referrer.referral_quota, 5)
+
+            # 3. Duplicate referral attempt for same invited user
+            awarded_again = await crud.process_referral_award(session, invited_id=invited_id, referrer_id=ref_id)
+            self.assertFalse(awarded_again)
+
+    async def test_04_cache_engine(self):
+        """Test media caching and retrieval."""
+        import random
+        test_key = f"test_cache_shortcode_{random.randint(10000, 99999)}"
+        dummy_media = [
+            {"type": "video", "file_id": "BAACAgIAAxkBAAIXdummy", "file_name": "vid.mp4", "file_size": 1024000}
+        ]
+
+        async with get_db_session() as session:
+            await crud.save_media_cache(
+                session=session,
+                cache_key=test_key,
+                content_type="reel",
+                media_data=dummy_media,
+                caption="Cool Reel",
+                ttl_seconds=3600
+            )
+
+            # Retrieve from cache
+            cached = await crud.get_cached_media(session, test_key)
+            self.assertIsNotNone(cached)
+            self.assertEqual(cached.content_type, "reel")
+            self.assertEqual(cached.caption, "Cool Reel")
+            self.assertEqual(cached.access_count, 2)  # initial + get
+
+    async def test_05_ffmpeg_binary(self):
+        """Verify ffmpeg executable from imageio-ffmpeg is operational."""
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        self.assertTrue(os.path.exists(ffmpeg_exe))
+        
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg_exe, "-version",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE
+        )
+        stdout, _ = await proc.communicate()
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn(b"ffmpeg version", stdout)
+
+    async def test_06_dashboard_and_monitoring(self):
+        """Test system dashboard statistics & hardware metrics."""
+        async with get_db_session() as session:
+            stats = await crud.get_dashboard_stats(session)
+            self.assertIn("total_users", stats)
+            self.assertIn("total_downloads", stats)
+            self.assertIn("total_referrals", stats)
+
+        cpu = psutil.cpu_percent(interval=0.05)
+        self.assertGreaterEqual(cpu, 0.0)
+        ram = psutil.virtual_memory()
+        self.assertGreater(ram.total, 0)
+
+    async def test_07_quota_multi_amount_and_refund(self):
+        """Test story quota consumption (amount=2) and refund on download failure."""
+        import random
+        test_uid = random.randint(10000000, 99999999)
+        async with get_db_session() as session:
+            user, _ = await crud.get_or_create_user(
+                session=session,
+                telegram_id=test_uid,
+                username=f"quota_user_{test_uid}",
+                default_daily_quota=5
+            )
+            self.assertEqual(user.daily_quota, 5)
+
+            # 1. Consume 2 quota points (Story viewing cost)
+            has_q = await crud.consume_download_quota(session, test_uid, amount=2, default_daily=5)
+            self.assertTrue(has_q)
+            self.assertEqual(user.daily_quota, 3)
+
+            # 2. Simulate download failure -> Refund 2 quota points
+            refunded = await crud.refund_download_quota(session, test_uid, amount=2)
+            self.assertTrue(refunded)
+            self.assertEqual(user.daily_quota, 5)
+
+            # 3. Test insufficient quota for story
+            await crud.consume_download_quota(session, test_uid, amount=4, default_daily=5)
+            self.assertEqual(user.daily_quota, 1)
+            # Only 1 left, story requires 2 -> should fail!
+            has_q_story = await crud.consume_download_quota(session, test_uid, amount=2, default_daily=5)
+            self.assertFalse(has_q_story)
+            # Quota should remain 1, not deducted
+            self.assertEqual(user.daily_quota, 1)
+
+    async def test_08_force_join_500_exemption(self):
+        """Test 500-channel force-join exemption request lifecycle."""
+        import random
+        test_uid = random.randint(10000000, 99999999)
+        async with get_db_session() as session:
+            user, _ = await crud.get_or_create_user(session, telegram_id=test_uid, username=f"ex_{test_uid}")
+            self.assertFalse(user.is_exempt_from_force_join)
+
+            # 1. User submits exemption request
+            req, is_new = await crud.create_exemption_request(session, test_uid, reason="500_channels_limit")
+            self.assertTrue(is_new)
+            self.assertEqual(req.status, "PENDING")
+
+            # 2. Duplicate submission returns existing request
+            req2, is_new2 = await crud.create_exemption_request(session, test_uid)
+            self.assertFalse(is_new2)
+            self.assertEqual(req.id, req2.id)
+
+            # 3. Admin approves request
+            resolved = await crud.resolve_exemption_request(session, req.id, admin_id=10000001, approve=True)
+            self.assertIsNotNone(resolved)
+            self.assertEqual(resolved.status, "APPROVED")
+
+            # 4. Verify user is now exempt
+            user_after = await crud.get_user_by_id(session, test_uid)
+            self.assertTrue(user_after.is_exempt_from_force_join)
+
+            # 5. Verify user appears in exempt users list
+            exempt_list = await crud.get_exempt_users(session)
+            self.assertTrue(any(u.telegram_id == test_uid for u in exempt_list))
+
+    async def test_09_account_pool_anti_ban_and_rotation(self):
+        """Test multi-account cookie pool, cooldowns, and anti-ban jitter settings."""
+        from bot.downloader.account_pool import AccountPoolManager, AccountSession
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            cookie1 = temp_path / "cookies_acc1.txt"
+            cookie1.write_text(
+                "# Netscape HTTP Cookie File\n"
+                ".instagram.com\tTRUE\t/\tTRUE\t2000000000\tsessionid\tsess_test_1\n"
+                ".instagram.com\tTRUE\t/\tTRUE\t2000000000\tds_user_id\t11111\n",
+                encoding="utf-8"
+            )
+            cookie2 = temp_path / "cookies_acc2.txt"
+            cookie2.write_text(
+                "# Netscape HTTP Cookie File\n"
+                ".instagram.com\tTRUE\t/\tTRUE\t2000000000\tsessionid\tsess_test_2\n"
+                ".instagram.com\tTRUE\t/\tTRUE\t2000000000\tds_user_id\t22222\n",
+                encoding="utf-8"
+            )
+
+            # Temporarily point pool to temp dir
+            original_dir = settings.COOKIES_DIR
+            settings.COOKIES_DIR = temp_path
+            pool = AccountPoolManager()
+
+            try:
+                self.assertEqual(pool.total_count, 2)
+                self.assertEqual(pool.healthy_count, 2)
+
+                # Acquire first account
+                acc1 = await pool.acquire_account()
+                self.assertIsNotNone(acc1)
+                self.assertIn("cookies_acc", acc1.name)
+
+                # Test 429 rate limit triggers 30m cooldown
+                pool.mark_rate_limited(acc1, cooldown_seconds=1800)
+                self.assertTrue(acc1.is_cooling_down)
+                self.assertEqual(pool.healthy_count, 1)
+
+                # Next acquire should pick the healthy account (acc2)
+                acc2 = await pool.acquire_account()
+                self.assertIsNotNone(acc2)
+                self.assertNotEqual(acc1.name, acc2.name)
+
+                summary = pool.get_status_summary()
+                self.assertEqual(summary["total_accounts"], 2)
+                self.assertEqual(summary["healthy_accounts"], 1)
+                self.assertEqual(summary["cooldown_accounts"], 1)
+
+            finally:
+                settings.COOKIES_DIR = original_dir
+
+    async def test_10_inline_deep_link_base64(self):
+        """Test base64 URL encoding and decoding for inline mode deep links."""
+        import base64
+        sample_url = "https://www.instagram.com/reel/DdU06IuI45U/?stkn=test123"
+        b64_url = base64.urlsafe_b64encode(sample_url.encode()).decode().rstrip("=")
+
+        # Verify decode
+        padded = b64_url + "=" * ((4 - len(b64_url) % 4) % 4)
+        restored = base64.urlsafe_b64decode(padded.encode()).decode()
+        self.assertEqual(sample_url, restored)
+
+    async def test_11_story_profile_daily_limits(self):
+        """Test daily distinct profile limits for story viewing and dynamic settings."""
+        import random
+        test_uid = random.randint(20000000, 29999999)
+        async with get_db_session() as session:
+            await crud.get_or_create_user(session, telegram_id=test_uid, default_daily_quota=50)
+
+            # Limit is 3 distinct profiles
+            max_limit = 3
+
+            # 1. View profile 1 (@user_a)
+            can_v, count, already = await crud.check_can_view_story_profile(session, test_uid, "user_a", max_allowed=max_limit)
+            self.assertTrue(can_v)
+            self.assertFalse(already)
+            today_str = crud.get_utc_now().strftime("%Y-%m-%d")
+            await crud.record_story_profile_view(session, test_uid, "user_a", today_str)
+
+            # 2. View profile 1 again (@user_a) -> Should be allowed and marked already_viewed
+            can_v, count, already = await crud.check_can_view_story_profile(session, test_uid, "user_a", max_allowed=max_limit)
+            self.assertTrue(can_v)
+            self.assertTrue(already)
+
+            # 3. View profile 2 (@user_b)
+            can_v, count, already = await crud.check_can_view_story_profile(session, test_uid, "user_b", max_allowed=max_limit)
+            self.assertTrue(can_v)
+            await crud.record_story_profile_view(session, test_uid, "user_b", today_str)
+
+            # 4. View profile 3 (@user_c)
+            can_v, count, already = await crud.check_can_view_story_profile(session, test_uid, "user_c", max_allowed=max_limit)
+            self.assertTrue(can_v)
+            await crud.record_story_profile_view(session, test_uid, "user_c", today_str)
+
+            # 5. View profile 4 (@user_d) -> Should be BLOCKED because 3 distinct profiles reached!
+            can_v, count, already = await crud.check_can_view_story_profile(session, test_uid, "user_d", max_allowed=max_limit)
+            self.assertFalse(can_v)
+            self.assertEqual(count, 3)
+
+            # But profile 1 (@user_a) can still be re-viewed today!
+            can_v, count, already = await crud.check_can_view_story_profile(session, test_uid, "user_a", max_allowed=max_limit)
+            self.assertTrue(can_v)
+
+    async def test_12_story_monitoring_and_quotas(self):
+        """Test story monitoring subscriptions, capacity limits, and quota consumption."""
+        import random
+        test_uid = random.randint(30000000, 39999999)
+        async with get_db_session() as session:
+            await crud.get_or_create_user(session, telegram_id=test_uid, default_daily_quota=20)
+
+            # Set dynamic story monitor settings
+            await crud.set_system_setting(session, "story_monitor_quota_cost", 5)
+            await crud.set_system_setting(session, "max_monitored_profiles_per_user", 2)
+            await crud.set_system_setting(session, "story_quota_cost", 3)
+            await crud.set_system_setting(session, "max_story_profiles_per_day", 4)
+
+            dyn = await crud.get_dynamic_story_settings(session)
+            self.assertEqual(dyn["story_monitor_quota_cost"], 5)
+            self.assertEqual(dyn["max_monitored_profiles_per_user"], 2)
+            self.assertEqual(dyn["story_quota_cost"], 3)
+            self.assertEqual(dyn["max_story_profiles_per_day"], 4)
+
+            # Monitor target 1: consumes 5 quota
+            has_q = await crud.consume_download_quota(session, test_uid, amount=dyn["story_monitor_quota_cost"])
+            self.assertTrue(has_q)
+            m1 = await crud.add_story_monitor(session, test_uid, "natgeo")
+            self.assertIsNotNone(m1)
+            self.assertTrue(m1.is_active)
+
+            # Monitor target 2: consumes 5 quota
+            has_q = await crud.consume_download_quota(session, test_uid, amount=dyn["story_monitor_quota_cost"])
+            self.assertTrue(has_q)
+            m2 = await crud.add_story_monitor(session, test_uid, "instagram")
+            self.assertIsNotNone(m2)
+
+            # Verify active list
+            user_mons = await crud.get_user_active_monitors(session, test_uid)
+            self.assertEqual(len(user_mons), 2)
+
+            # Grouped query for background worker
+            all_targets = await crud.get_all_active_monitored_targets(session)
+            self.assertIn("natgeo", all_targets)
+            self.assertIn("instagram", all_targets)
+            self.assertIn(test_uid, all_targets["natgeo"])
+
+            # Test updating story IDs
+            await crud.update_monitor_stories(session, "natgeo", ["story_1", "story_2"])
+            m1_updated = await crud.get_user_monitor(session, test_uid, "natgeo")
+            self.assertIn("story_1", m1_updated.last_story_ids)
+            self.assertEqual(m1_updated.last_story_count, 2)
+
+            # Test removing monitor
+            removed = await crud.remove_story_monitor(session, test_uid, "natgeo")
+            self.assertTrue(removed)
+            user_mons_after = await crud.get_user_active_monitors(session, test_uid)
+            self.assertEqual(len(user_mons_after), 1)
+
+            # Stats
+            stats = await crud.get_story_monitoring_stats(session)
+            self.assertGreaterEqual(stats["total_monitors"], 1)
+
+    async def test_08_cookie_parsing_and_error_handling(self):
+        """Test cookie parsing, disabling broken accounts, and alert dispatch."""
+        from bot.downloader.account_pool import account_pool, AccountSession
+
+        # Test cookie string parsing (header format)
+        cookie_str = "sessionid=123456789%3Aabcdef; ds_user_id=123456789; csrftoken=abcxyz;"
+        ok, msg, fname = account_pool.save_cookie_content(cookie_str, filename_hint="unit_test_acc")
+        self.assertTrue(ok)
+        self.assertIsNotNone(fname)
+        self.assertTrue((settings.COOKIES_DIR / fname).exists())
+
+        # Test JSON cookie parsing
+        json_str = '[{"name": "sessionid", "value": "test_json_session", "domain": ".instagram.com"}, {"name": "ds_user_id", "value": "987654"}]'
+        ok2, msg2, fname2 = account_pool.save_cookie_content(json_str, filename_hint="unit_test_json")
+        self.assertTrue(ok2)
+        self.assertTrue((settings.COOKIES_DIR / fname2).exists())
+
+        # Test failure marking and auto-disabling on critical error
+        test_session = AccountSession(file_path=settings.COOKIES_DIR / fname, name=fname)
+        self.assertFalse(test_session.is_disabled)
+
+        # Non-critical failure 1
+        await account_pool.mark_failed(test_session, reason="Network timeout")
+        self.assertFalse(test_session.is_disabled)
+        self.assertEqual(test_session.consecutive_errors, 1)
+
+        # Critical failure (checkpoint/login_required)
+        await account_pool.mark_failed(test_session, reason="login_required: user session invalid")
+        self.assertTrue(test_session.is_disabled)
+        self.assertIn("login_required", test_session.error_reason)
+
+        # Cleanup created test files
+        for f in [fname, fname2]:
+            p = settings.COOKIES_DIR / f
+            if p.exists():
+                p.unlink()
+
+    async def test_09_backup_and_restore(self):
+        """Test backup zip creation and restoration."""
+        from bot.services.backup import create_backup_zip, restore_backup_zip, BACKUP_DIR
+        import zipfile
+
+        zip_path = create_backup_zip()
+        self.assertTrue(zip_path.exists())
+        self.assertTrue(zip_path.stat().st_size > 0)
+
+        # Verify zip contents
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            names = zf.namelist()
+            self.assertIn("metadata.json", names)
+            self.assertTrue("bot.db" in names or any("cookies" in n for n in names))
+
+        # Test restore
+        ok, msg = restore_backup_zip(zip_path)
+        self.assertTrue(ok)
+        self.assertIn("موفقیت", msg)
+
+        # Cleanup zip
+        if zip_path.exists():
+            zip_path.unlink()
+
+    async def test_10_categorized_downloads_and_summary(self):
+        """Test categorized download queries and CSV export retrieval."""
+        import random
+        test_uid = random.randint(10000000, 99999999)
+        async with get_db_session() as session:
+            await crud.get_or_create_user(session, test_uid)
+
+            # Insert sample downloads of different types
+            d1 = await crud.create_download(session, user_id=test_uid, chat_id=test_uid, url="https://instagram.com/reel/1", content_type="reel", shortcode="r1")
+            await crud.update_download_status(session, d1.id, "COMPLETED", file_id="vid_file_123", file_size=1024000)
+
+            d2 = await crud.create_download(session, user_id=test_uid, chat_id=test_uid, url="https://instagram.com/p/2", content_type="post", shortcode="p2")
+            await crud.update_download_status(session, d2.id, "COMPLETED", file_id="photo_file_123", file_size=512000)
+
+            d3 = await crud.create_download(session, user_id=test_uid, chat_id=test_uid, url="https://instagram.com/stories/test/3", content_type="story", shortcode="s3")
+            await crud.update_download_status(session, d3.id, "COMPLETED")
+
+            # Query categorized
+            reels, r_count = await crud.get_downloads_categorized(session, content_type="reel")
+            self.assertGreaterEqual(r_count, 1)
+            self.assertTrue(any(r.shortcode == "r1" for r in reels))
+
+            posts, p_count = await crud.get_downloads_categorized(session, content_type="post")
+            self.assertGreaterEqual(p_count, 1)
+
+            # Summary
+            summary = await crud.get_downloads_summary(session)
+            self.assertGreaterEqual(summary["reel"], 1)
+            self.assertGreaterEqual(summary["post"], 1)
+            self.assertGreaterEqual(summary["story"], 1)
+
+            # Export query
+            all_dl = await crud.get_all_downloads_for_export(session)
+            self.assertGreaterEqual(len(all_dl), 3)
+
+if __name__ == "__main__":
+    unittest.main()
+

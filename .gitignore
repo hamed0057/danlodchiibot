@@ -1,0 +1,40 @@
+# Environment & Secrets (NEVER commit!)
+.env
+.env.*
+!.env.example
+
+# Runtime Data, Databases, Backups, Cookies & Downloads
+data/
+downloads/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.bak
+*.zip
+*.proxy
+*cookies*.txt
+*cookies*.json
+
+# Python Virtual Environments & Caches
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# Logs & Scratch / Temporary Test Files
+*.log
+test_dummy.mp4
+html.txt
+test_html.txt
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
