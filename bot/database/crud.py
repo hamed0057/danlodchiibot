@@ -490,6 +490,8 @@ async def get_downloads_categorized(
     if content_type and content_type != "all":
         if content_type == "post":
             base_cond.append(Download.content_type.in_(["post", "carousel"]))
+        elif content_type == "audio":
+            base_cond.append(Download.content_type.in_(["audio", "spotify"]))
         else:
             base_cond.append(Download.content_type == content_type)
 
@@ -523,7 +525,7 @@ async def get_downloads_summary(session: AsyncSession) -> Dict[str, int]:
         "post": counts.get("post", 0) + counts.get("carousel", 0),
         "story": counts.get("story", 0),
         "profile": counts.get("profile", 0),
-        "audio": counts.get("audio", 0),
+        "audio": counts.get("audio", 0) + counts.get("spotify", 0),
     }
 
 
@@ -1155,7 +1157,8 @@ async def get_daily_summary_stats(
         "story": "📸 استوری (Story)",
         "highlight": "🌟 هایلایت (Highlight)",
         "profile": "👤 عکس پروفایل",
-        "audio": "🎵 صدای ویدیو (MP3)"
+        "audio": "🎵 صدای ویدیو (MP3)",
+        "spotify": "🎵 آهنگ اسپاتیفای"
     }
     top_persian = persian_labels.get(top_content_type, top_content_type)
 

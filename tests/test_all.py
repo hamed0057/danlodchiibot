@@ -537,6 +537,65 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
             all_dl = await crud.get_all_downloads_for_export(session)
             self.assertGreaterEqual(len(all_dl), 3)
 
+    async def test_11_spotify_url_and_scoring(self):
+        """Test Spotify URL extraction, parsing, and candidate match scoring."""
+        from bot.downloader.extractor import extract_supported_url, parse_supported_url
+        from bot.downloader.spotify import _score_candidate
+
+        track_url = "https://open.spotify.com/track/3wrXeiq1GpagaHBDBDXnTD?si=abc123"
+        self.assertEqual(extract_supported_url(f"Check this out: {track_url}"), track_url)
+        self.assertEqual(parse_supported_url(track_url), ("spotify", "3wrXeiq1GpagaHBDBDXnTD"))
+
+        intl_url = "https://open.spotify.com/intl-tr/track/0VjIjW4GlUZAMYd2vXMi3b"
+        self.assertEqual(parse_supported_url(intl_url), ("spotify", "0VjIjW4GlUZAMYd2vXMi3b"))
+
+        short_url = "https://spotify.link/AbCdEf12"
+        self.assertEqual(parse_supported_url(short_url), ("spotify_short", "AbCdEf12"))
+
+        playlist_url = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
+        self.assertEqual(parse_supported_url(playlist_url), ("spotify_collection", "playlist:37i9dQZF1DXcBWIGoYBM5M"))
+
+        # Exact Azeri diacritic match scores high
+        s_exact = _score_candidate(
+            "Nefes & Punhan Piriyev - Qara Qas Qara Goz (Official Video)",
+            195,
+            "Qara Qaş Qara Göz",
+            "Nəfəs, Punhan Piriyev",
+            194
+        )
+        self.assertGreater(s_exact, 0.90)
+
+        # Remix / slowed variant gets strongly penalized vs official
+        s_remix = _score_candidate(
+            "Nefes - Qara Qas Qara Goz (Slowed + Reverb Remix)",
+            220,
+            "Qara Qaş Qara Göz",
+            "Nəfəs, Punhan Piriyev",
+            194
+        )
+        self.assertLess(s_remix, s_exact - 0.30)
+
+        # Completely different song by same artist must be rejected (0.0)
+        s_wrong = _score_candidate(
+            "Nefes - Basqa Mahni",
+            194,
+            "Qara Qaş Qara Göz",
+            "Nəfəs",
+            194
+        )
+        self.assertEqual(s_wrong, 0.0)
+
+        # Track with (feat. ...) still matches clean upload title
+        s_feat = _score_candidate(
+            "The Weeknd - Blinding Lights (Official Audio)",
+            200,
+            "Blinding Lights (feat. Rosalía)",
+            "The Weeknd",
+            200
+        )
+        self.assertGreater(s_feat, 0.85)
+
+
 if __name__ == "__main__":
     unittest.main()
 

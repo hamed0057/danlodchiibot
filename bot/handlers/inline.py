@@ -7,7 +7,7 @@ from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton
 )
 from bot.config import settings
-from bot.downloader.extractor import extract_instagram_url, parse_instagram_url
+from bot.downloader.extractor import extract_supported_url, parse_supported_url
 from bot.database.session import get_db_session
 from bot.database import crud
 
@@ -16,7 +16,7 @@ router = Router(name="inline_router")
 @router.inline_query()
 async def inline_query_handler(inline_query: InlineQuery):
     query_text = inline_query.query.strip()
-    url = extract_instagram_url(query_text)
+    url = extract_supported_url(query_text)
 
     if not url:
         # Show interactive help cards when no valid link is typed
@@ -58,11 +58,11 @@ async def inline_query_handler(inline_query: InlineQuery):
         await inline_query.answer([item1, item2], cache_time=5, is_personal=True)
         return
 
-    content_type, shortcode = parse_instagram_url(url)
+    content_type, shortcode = parse_supported_url(url)
     cache_key = shortcode or url
     results = []
 
-    # 1. Check cache for instant inline delivery (supports typed keys like reel:CODE, post:CODE)
+    # 1. Check cache for instant inline delivery (supports typed keys like reel:CODE, post:CODE, spotify:ID)
     async with get_db_session() as session:
         cached = None
         candidate_keys = []
@@ -72,6 +72,7 @@ async def inline_query_handler(inline_query: InlineQuery):
                 f"reel:{shortcode}",
                 f"post:{shortcode}",
                 f"profile:{shortcode}",
+                f"spotify:{shortcode}",
                 shortcode,
             ])
         else:
@@ -108,6 +109,13 @@ async def inline_query_handler(inline_query: InlineQuery):
                             caption=cap[:1000]
                         )
                         results.append(p_result)
+                    elif m_type == 'audio' and f_id:
+                        a_direct = InlineQueryResultCachedAudio(
+                            id=hashlib.md5(f"sp_{cache_key}_{f_id}".encode()).hexdigest(),
+                            audio_file_id=f_id,
+                            caption=cap[:1000]
+                        )
+                        results.append(a_direct)
 
                 # If audio is cached, offer inline audio
                 if cached.audio_file_id:
@@ -136,7 +144,8 @@ async def inline_query_handler(inline_query: InlineQuery):
         'post': '📦 پست اینستاگرام',
         'story': '📸 استوری اینستاگرام',
         'profile': '👤 عکس پروفایل اینستاگرام',
-        'carousel': '📑 آلبوم چندتایی اینستاگرام'
+        'carousel': '📑 آلبوم چندتایی اینستاگرام',
+        'spotify': '🎵 آهنگ اسپاتیفای',
     }
     label = type_labels.get(content_type, "محتوای اینستاگرام")
 

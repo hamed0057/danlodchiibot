@@ -29,7 +29,7 @@ async def cmd_cancel(message: Message, state: FSMContext):
     kb = get_admin_reply_keyboard() if is_adm else get_main_keyboard()
     await safe_answer(
         message,
-        "✅ عملیات جاری لغو شد.\nهر زمان خواستید لینک پست، ریلز یا آیدی پیج اینستاگرام را بفرستید.",
+        "✅ عملیات جاری لغو شد.\nهر زمان خواستید لینک پست، ریلز، آهنگ اسپاتیفای یا آیدی پیج اینستاگرام را بفرستید.",
         reply_markup=kb
     )
 
@@ -59,12 +59,13 @@ async def cmd_start(message: Message, state: FSMContext):
                     "story": f"https://www.instagram.com/stories/{shortcode_dl}/",
                     "profile": f"https://www.instagram.com/{shortcode_dl}/",
                     "highlight": f"https://www.instagram.com/stories/highlights/{shortcode_dl.split(':')[-1]}/",
+                    "spotify": f"https://open.spotify.com/track/{shortcode_dl}",
                 }
                 reconstructed_url = url_map.get(content_type_dl, f"https://www.instagram.com/p/{shortcode_dl}/")
                 try:
                     from bot.handlers.download import enqueue_download_url
-                    from bot.downloader.extractor import parse_instagram_url
-                    ct, sc = parse_instagram_url(reconstructed_url)
+                    from bot.downloader.extractor import parse_supported_url
+                    ct, sc = parse_supported_url(reconstructed_url)
                     await enqueue_download_url(
                         bot=message.bot,
                         user_id=user_id,
@@ -88,8 +89,8 @@ async def cmd_start(message: Message, state: FSMContext):
             try:
                 url = base64.urlsafe_b64decode(padded.encode()).decode()
                 from bot.handlers.download import enqueue_download_url
-                from bot.downloader.extractor import parse_instagram_url
-                ct, sc = parse_instagram_url(url)
+                from bot.downloader.extractor import parse_supported_url
+                ct, sc = parse_supported_url(url)
                 await enqueue_download_url(
                     bot=message.bot,
                     user_id=user_id,
@@ -135,12 +136,13 @@ async def btn_download_guide(message: Message, state: FSMContext):
     await state.clear()
     await safe_answer(
         message,
-        "🎬 **دانلود سریع ریلز، پست (عکس/ویدیو) و آلبوم**\n\n"
-        "کافیست لینک اینستاگرام مورد نظر را همینجا بفرستید:\n\n"
+        "🎬 **دانلود سریع ریلز، پست، آلبوم و آهنگ اسپاتیفای**\n\n"
+        "کافیست لینک اینستاگرام یا لینک آهنگ اسپاتیفای را همینجا بفرستید:\n\n"
         "نمونه لینک‌های پشتیبانی‌شده:\n"
         "• `https://www.instagram.com/reel/...`\n"
         "• `https://www.instagram.com/p/...`\n"
-        "• `https://www.instagram.com/share/reel/...`\n\n"
+        "• `https://www.instagram.com/share/reel/...`\n"
+        "• `https://open.spotify.com/track/...`\n\n"
         "✨ پس از ارسال ویدیو، دکمه‌های **🎵 دریافت صدا (MP3)**، **📝 کپشن کپی‌شدنی** و **📁 فایل با کیفیت اصلی** هم در اختیارتان قرار می‌گیرد.",
         disable_web_page_preview=True
     )
@@ -268,7 +270,8 @@ async def cb_account_history(callback: CallbackQuery):
 
     content_icons = {
         "reel": "🎬 ریلز", "post": "🖼 پست", "carousel": "📦 آلبوم چندتایی",
-        "profile": "👤 عکس پروفایل", "story": "📱 استوری", "highlight": "🌟 هایلایت", "unknown": "🔗 محتوا"
+        "profile": "👤 عکس پروفایل", "story": "📱 استوری", "highlight": "🌟 هایلایت",
+        "spotify": "🎵 آهنگ اسپاتیفای", "unknown": "🔗 محتوا"
     }
 
     if not downloads:
@@ -277,7 +280,7 @@ async def cb_account_history(callback: CallbackQuery):
         ]])
         text = (
             "📚 **تاریخچه دانلود شما خالی است.**\n\n"
-            "هنوز فایلی توسط شما دانلود نشده است. برای دانلود، کافیست یک لینک اینستاگرام ارسال کنید."
+            "هنوز فایلی توسط شما دانلود نشده است. برای دانلود، کافیست یک لینک اینستاگرام یا اسپاتیفای ارسال کنید."
         )
         res = await safe_edit(callback.message, text, reply_markup=kb)
         if not res:
@@ -433,9 +436,9 @@ async def cb_check_force_join(callback: CallbackQuery, bot: Bot, state: FSMConte
             await state.update_data(pending_download_url=None)
 
     if pending_url:
-        from bot.downloader.extractor import parse_instagram_url
+        from bot.downloader.extractor import parse_supported_url
         from bot.handlers.download import enqueue_download_url
-        content_type, shortcode = parse_instagram_url(pending_url)
+        content_type, shortcode = parse_supported_url(pending_url)
         if callback.message:
             try:
                 await callback.message.edit_text("✅ **عضویت شما تایید شد!**\n\n⏳ در حال شروع و آماده‌سازی دانلود لینک شما...", parse_mode="Markdown")
@@ -455,7 +458,7 @@ async def cb_check_force_join(callback: CallbackQuery, bot: Bot, state: FSMConte
             try:
                 await callback.message.edit_text(
                     "✅ **عضویت شما با موفقیت تایید شد!**\n\n"
-                    "اکنون می‌توانید لینک هر پست، ریلز یا استوری اینستاگرام را ارسال کنید تا فوراً دانلود شود. 🚀",
+                    "اکنون می‌توانید لینک هر پست، ریلز، استوری اینستاگرام یا آهنگ اسپاتیفای را ارسال کنید تا فوراً دانلود شود. 🚀",
                     parse_mode="Markdown"
                 )
             except Exception:

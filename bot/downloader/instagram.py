@@ -182,6 +182,8 @@ class DownloadedMedia:
     duration: Optional[int] = None
     thumbnail_path: Optional[Path] = None
     audio_path: Optional[Path] = None  # extracted mp3 path for video
+    title: Optional[str] = None        # optional track title (e.g. Spotify)
+    performer: Optional[str] = None    # optional artist/performer (e.g. Spotify)
 
 
 @dataclass
@@ -329,7 +331,13 @@ class InstagramDownloader:
     # MAIN ENTRY POINT
     # ------------------------------------------------------------------
     async def download(self, url: str, target_story_ids: Optional[List[str]] = None) -> DownloadResult:
-        """Main entry point to download any Instagram media (cookieless-first)."""
+        """Main entry point to download any supported media (Instagram or Spotify, cookieless-first)."""
+        # Route Spotify links directly to the cookieless SpotifyDownloader
+        from bot.downloader.spotify import parse_spotify_url, spotify_downloader
+        sp_type, _ = parse_spotify_url(url)
+        if sp_type != 'unknown':
+            return await spotify_downloader.download(url)
+
         content_type, shortcode = parse_instagram_url(url)
 
         # Resolve modern Instagram /share/... links anonymously first

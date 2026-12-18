@@ -151,7 +151,7 @@ class DownloadQueueManager:
                 base = f"story:{job.shortcode}"
             else:
                 base = None  # Don't cache live story feeds (they change constantly)
-        elif job.content_type in ('reel', 'post', 'tv'):
+        elif job.content_type in ('reel', 'post', 'tv', 'spotify'):
             base = f"{job.content_type}:{job.shortcode}" if job.shortcode else job.url
         else:
             base = job.shortcode or job.url
@@ -243,17 +243,21 @@ class DownloadQueueManager:
 
 
         # 2. Show native Telegram chat action & clean status update
-        action = "upload_photo" if job.content_type == "profile" else "upload_video"
+        action = (
+            "upload_audio" if job.content_type == "spotify"
+            else ("upload_photo" if job.content_type == "profile" else "upload_video")
+        )
         await safe_chat_action(self.bot, job.chat_id, action)
+        source_label = "اسپاتیفای" if job.content_type == "spotify" else "اینستاگرام"
         if job.retries > 0:
             await self._update_job_status(
                 job,
-                f"🔄 تلاش مجدد ({job.retries + 1}) برای دریافت محتوا از اینستاگرام..."
+                f"🔄 تلاش مجدد ({job.retries + 1}) برای دریافت محتوا از {source_label}..."
             )
         else:
             await self._update_job_status(
                 job,
-                "⚡ در حال دانلود از اینستاگرام با بالاترین کیفیت...\n"
+                f"⚡ در حال دانلود از {source_label} با بالاترین کیفیت...\n"
                 "⏳ لطفاً چند لحظه منتظر بمانید."
             )
 
@@ -291,9 +295,11 @@ class DownloadQueueManager:
 
         # 4. Upload and deliver
         job.status = JobStatus.SENDING
+        first_media_type = result.items[0].media_type if result.items else ""
         upload_action = (
             "upload_document" if getattr(job, 'send_as_file', False)
-            else ("upload_photo" if (result.items and result.items[0].media_type == 'photo') else "upload_video")
+            else ("upload_audio" if first_media_type == 'audio'
+            else ("upload_photo" if first_media_type == 'photo' else "upload_video"))
         )
         await safe_chat_action(self.bot, job.chat_id, upload_action)
         await self._update_job_status(
@@ -440,6 +446,24 @@ class DownloadQueueManager:
             fmt = getattr(job, 'media_format', 'video')
             send_as_file = getattr(job, 'send_as_file', False)
 
+            # Standalone audio item (e.g. Spotify track)
+            if job.content_type == 'spotify' or (len(media_items) == 1 and media_items[0].get('type') == 'audio'):
+                it = media_items[0]
+                f_id = it.get('file_id') or cached.audio_file_id
+                if f_id:
+                    kb = self._build_media_keyboard(job, has_audio=False, has_caption=False, is_file=True, target_shortcode=job.shortcode)
+                    await self.bot.send_audio(
+                        chat_id=job.chat_id,
+                        audio=f_id,
+                        title=it.get('title') or "Spotify Audio",
+                        performer=it.get('performer') or _audio_performer(),
+                        caption=caption,
+                        reply_markup=kb,
+                        parse_mode=None
+                    )
+                    return True
+                return False
+
             # Filter based on format choice
             if fmt == 'audio':
                 audio_f_id = cached.audio_file_id or next((m.get('file_id') for m in media_items if m.get('type') == 'audio'), None)
@@ -571,7 +595,37 @@ class DownloadQueueManager:
                 return await extract_audio_from_video(it.file_path)
             return None
 
-        # Audio-only
+        # Standalone Audio item (e.g. Spotify track)
+        if it.media_type == 'audio':
+            audio_file = FSInputFile(it.file_path, filename=it.file_name)
+            thumb_file = (
+                FSInputFile(it.thumbnail_path, filename="cover.jpg")
+                if it.thumbnail_path and it.thumbnail_path.exists()
+                else None
+            )
+            kb = self._build_media_keyboard(job, has_audio=False, has_caption=False, is_file=True, target_shortcode=job.shortcode)
+            msg = await self.bot.send_audio(
+                chat_id=job.chat_id,
+                audio=audio_file,
+                title=it.title or it.file_path.stem,
+                performer=it.performer or _audio_performer(),
+                duration=int(round(float(it.duration))) if it.duration is not None else None,
+                thumbnail=thumb_file,
+                caption=caption,
+                reply_markup=kb,
+                parse_mode=None
+            )
+            media_records.append({
+                'type': 'audio',
+                'file_id': msg.audio.file_id if msg.audio else "",
+                'file_name': it.file_name,
+                'file_size': it.file_size,
+                'title': it.title,
+                'performer': it.performer,
+            })
+            return media_records
+
+        # Audio-only (extract from video)
         if fmt == 'audio':
             if it.media_type != 'video':
                 raise RuntimeError("این محتوا ویدیو نیست و صدای قابل استخراج ندارد.")
@@ -740,7 +794,8 @@ class DownloadQueueManager:
             try:
                 specific_keywords = (
                     "پروفایل", "کوکی", "اکانت", "صدا", "محدود", "استوری",
-                    "هایلایت", "خصوصی", "یافت نشد", "حجم", "زمان دانلود"
+                    "هایلایت", "خصوصی", "یافت نشد", "حجم", "زمان دانلود",
+                    "اسپاتیفای", "تک‌آهنگ", "آهنگ"
                 )
                 if error_text and any(kw in error_text for kw in specific_keywords):
                     clean_err = strip_md(error_text)

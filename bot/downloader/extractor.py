@@ -134,3 +134,34 @@ def parse_instagram_url(url: str) -> Tuple[str, Optional[str]]:
             return 'profile', username
 
     return 'unknown', None
+
+
+def extract_supported_url(text: str) -> Optional[str]:
+    """Extracts an Instagram URL, Spotify URL, or Instagram username from user text."""
+    if not text:
+        return None
+    # Check explicit Instagram URL first
+    ig_match = INSTAGRAM_URL_PATTERN.search(text)
+    if ig_match:
+        url = ig_match.group(0).strip()
+        return re.sub(r'[\)\]\>,\.;"\']+$', '', url)
+
+    # Check Spotify URL before falling back to raw username heuristic
+    from bot.downloader.spotify import extract_spotify_url
+    sp_url = extract_spotify_url(text)
+    if sp_url:
+        return sp_url
+
+    # Fall back to raw Instagram username (e.g. @natgeo or natgeo)
+    return extract_instagram_url(text)
+
+
+def parse_supported_url(url: str) -> Tuple[str, Optional[str]]:
+    """Parses either an Instagram or Spotify URL into (content_type, identifier)."""
+    if not url:
+        return 'unknown', None
+    from bot.downloader.spotify import parse_spotify_url
+    sp_type, sp_id = parse_spotify_url(url)
+    if sp_type != 'unknown':
+        return sp_type, sp_id
+    return parse_instagram_url(url)

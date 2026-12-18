@@ -15,9 +15,10 @@ from aiogram.exceptions import TelegramBadRequest, TelegramAPIError
 from bot.config import settings
 from bot.database.session import get_db_session
 from bot.database import crud
-from bot.downloader.extractor import extract_instagram_url, parse_instagram_url
+from bot.downloader.extractor import extract_instagram_url, parse_instagram_url, extract_supported_url, parse_supported_url
 from bot.downloader.account_pool import account_pool
 from bot.downloader.instagram import downloader, NO_ACCOUNT_STORIES_MSG
+from bot.downloader.spotify import spotify_downloader
 from bot.queue.manager import queue_manager
 from bot.queue.job import DownloadJob
 from bot.utils.messages import get_quota_exceeded_message
@@ -86,7 +87,7 @@ async def handle_instagram_link(message: Message, bot: Bot, state: FSMContext = 
     curr_state = await state.get_state() if state else None
     is_group = (message.chat.type in ["group", "supergroup"])
 
-    url = extract_instagram_url(text)
+    url = extract_supported_url(text)
     if not url:
         # In private chat, give a helpful hint for unrecognized messages instead of silent ignore
         if not is_group and not text.startswith('/'):
@@ -103,10 +104,11 @@ async def handle_instagram_link(message: Message, bot: Bot, state: FSMContext = 
             elif not curr_state:
                 await safe_reply(
                     message,
-                    "🔗 **لینک یا آیدی اینستاگرام شناسایی نشد!**\n\n"
+                    "🔗 **لینک پشتیبانی‌شده شناسایی نشد!**\n\n"
                     "برای دانلود کافیست یکی از موارد زیر را ارسال کنید:\n"
                     "• لینک **ریلز، پست یا آلبوم** اینستاگرام\n"
-                    "• آیدی پیج (مثل `natgeo` یا `@natgeo`) برای **عکس پروفایل HD**\n\n"
+                    "• لینک **آهنگ اسپاتیفای** (`open.spotify.com/track/...`)\n"
+                    "• آیدی پیج اینستاگرام (مثل `natgeo` یا `@natgeo`) برای **عکس پروفایل HD**\n\n"
                     "💡 برای آموزش کامل روی **«❓ راهنما»** بزنید."
                 )
         return
@@ -124,14 +126,31 @@ async def handle_instagram_link(message: Message, bot: Bot, state: FSMContext = 
             await safe_reply(message, get_clean_join_message(), reply_markup=kb)
             return
 
-    content_type, shortcode = parse_instagram_url(url)
+    content_type, shortcode = parse_supported_url(url)
 
     # Resolve modern Instagram /share/... links cleanly before routing/quota check
     if content_type == 'share':
         resolved_url = await downloader.resolve_share_url(url)
         if resolved_url and resolved_url != url:
             url = resolved_url
-            content_type, shortcode = parse_instagram_url(url)
+            content_type, shortcode = parse_supported_url(url)
+
+    # Resolve short Spotify share links (spotify.link/...)
+    if content_type == 'spotify_short':
+        resolved_url = await spotify_downloader.resolve_short_url(url)
+        if resolved_url and resolved_url != url:
+            url = resolved_url
+            content_type, shortcode = parse_supported_url(url)
+
+    # Inform clearly if user sent a Spotify album/playlist instead of single track (without consuming quota)
+    if content_type == 'spotify_collection':
+        await safe_reply(
+            message,
+            "🎵 **دانلود از اسپاتیفای**\n\n"
+            "در حال حاضر دانلود **تک‌آهنگ** اسپاتیفای پشتیبانی می‌شود.\n"
+            "💡 لطفاً لینک مستقیم خود آهنگ (`open.spotify.com/track/...`) را ارسال کنید."
+        )
+        return
 
     if curr_state and "waiting_for_story" in str(curr_state) and shortcode:
         content_type = 'story'
@@ -357,6 +376,7 @@ async def enqueue_download_url(
         'post': 'پست',
         'tv': 'ویدیو',
         'share': 'محتوای اینستاگرام',
+        'spotify': 'آهنگ اسپاتیفای',
     }
     label = label_map.get(content_type, 'محتوا')
     if content_type in ('profile', 'story') and shortcode:

@@ -17,6 +17,7 @@ CONTENT_ICONS = {
     "profile": "👤 عکس پروفایل",
     "story": "📱 استوری",
     "highlight": "🌟 هایلایت",
+    "spotify": "🎵 آهنگ اسپاتیفای",
     "unknown": "🔗 محتوا"
 }
 
@@ -72,7 +73,7 @@ async def cb_redownload(callback: CallbackQuery):
     async with get_db_session() as session:
         cached = await crud.get_cached_media(session, shortcode)
         if not cached:
-            for prefix in ("reel:", "post:", "story:", "profile:", "highlight:"):
+            for prefix in ("reel:", "post:", "story:", "profile:", "highlight:", "spotify:"):
                 cached = await crud.get_cached_media(session, f"{prefix}{shortcode}")
                 if cached:
                     break
