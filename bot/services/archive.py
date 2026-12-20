@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -31,6 +32,64 @@ KEY_LOCAL_API_URL = "local_bot_api_url"
 KEY_AUTO_COMPRESS = "auto_compress_50mb"
 
 _ENV_SYNC_ALLOWLIST = {"TELEGRAM_API_ID", "TELEGRAM_API_HASH", "LOCAL_BOT_API_URL"}
+
+# Lightweight in-memory circuit breaker so dead/unreachable archive channels never stall downloads
+_channel_cooldowns: Dict[int, float] = {}
+_channel_fail_counts: Dict[int, int] = {}
+
+_PERMANENT_CHANNEL_ERRORS = (
+    "chat not found",
+    "bot was kicked",
+    "bot is not a member",
+    "forbidden",
+    "not enough rights",
+    "need administrator rights",
+    "have no rights to send",
+    "channel_private",
+    "deactivated",
+    "peer_id_invalid",
+    "chat_write_forbidden",
+)
+
+
+def is_channel_in_cooldown(channel_id: Optional[int]) -> bool:
+    if not channel_id:
+        return False
+    until = _channel_cooldowns.get(channel_id, 0.0)
+    if until <= time.time():
+        _channel_cooldowns.pop(channel_id, None)
+        return False
+    return True
+
+
+def record_channel_success(channel_id: Optional[int]) -> None:
+    if not channel_id:
+        return
+    _channel_cooldowns.pop(channel_id, None)
+    _channel_fail_counts.pop(channel_id, None)
+
+
+def record_channel_failure(channel_id: Optional[int], err: Exception | str) -> None:
+    if not channel_id:
+        return
+    err_low = str(err).lower()
+    if any(k in err_low for k in _PERMANENT_CHANNEL_ERRORS):
+        _channel_cooldowns[channel_id] = time.time() + 1800  # 30 min cooldown
+        _channel_fail_counts[channel_id] = 0
+        logger.warning(f"Archive channel {channel_id} unreachable (30m cooldown): {str(err)[:120]}")
+        return
+    if "retry after" in err_low or "flood" in err_low:
+        m = re.search(r"(\d+)", err_low)
+        wait_sec = min(1800, max(60, int(m.group(1)) + 15)) if m else 300
+        _channel_cooldowns[channel_id] = time.time() + wait_sec
+        logger.warning(f"Archive channel {channel_id} rate-limited ({wait_sec}s cooldown).")
+        return
+    cnt = _channel_fail_counts.get(channel_id, 0) + 1
+    _channel_fail_counts[channel_id] = cnt
+    if cnt >= 2:
+        _channel_cooldowns[channel_id] = time.time() + 300  # 5 min cooldown
+        _channel_fail_counts[channel_id] = 0
+        logger.warning(f"Archive channel {channel_id} failed {cnt} times (5m cooldown): {str(err)[:120]}")
 
 
 def _parse_int(val: Any) -> Optional[int]:
@@ -70,6 +129,8 @@ async def set_archive_channel(slot: str, chat_id: Optional[int], title: str = ""
     """slot is 'primary' or 'backup'. Pass chat_id=None to clear."""
     id_key = KEY_PRIMARY_ID if slot == "primary" else KEY_BACKUP_ID
     title_key = KEY_PRIMARY_TITLE if slot == "primary" else KEY_BACKUP_TITLE
+    if chat_id is not None:
+        record_channel_success(chat_id)
     async with get_db_session() as session:
         await crud.set_system_setting(session, id_key, "" if chat_id is None else str(chat_id))
         await crud.set_system_setting(session, title_key, title or "")
@@ -150,6 +211,7 @@ async def verify_channel_access(bot: Bot, chat_id: int | str) -> Tuple[bool, str
             if member.status != "administrator":
                 return False, title, "ربات هنوز ادمین این کانال نیست! لطفاً ابتدا ربات را با دسترسی ارسال پیام ادمین کنید.", chat.id
             if chat.type == "channel" and not getattr(member, "can_post_messages", False):
+                record_channel_failure(chat.id, "not enough rights: can_post_messages missing")
                 return False, title, "ربات ادمین است اما مجوز «ارسال پیام (Post Messages)» ندارد.", chat.id
 
             # Live test ping & immediate delete
@@ -158,6 +220,7 @@ async def verify_channel_access(bot: Bot, chat_id: int | str) -> Tuple[bool, str
                 await bot.delete_message(chat_id=chat.id, message_id=ping.message_id)
             except Exception:
                 pass
+            record_channel_success(chat.id)
             return True, title, "اتصال و مجوز ارسال با موفقیت تایید شد!", chat.id
         except Exception as e:
             last_err = str(e)
@@ -354,29 +417,36 @@ async def archive_and_mirror_upload(
     saved_backup_msgs: List[int] = []
     records: List[Dict[str, Any]] = []
 
-    if primary_id:
+    if primary_id and not is_channel_in_cooldown(primary_id):
         try:
             p_msgs, records = await _upload_items_to_channel(bot, primary_id, result, arch_caption, send_as_file=send_as_file)
             saved_primary_id = primary_id
             saved_primary_msgs = p_msgs
+            record_channel_success(primary_id)
             logger.info(f"Archived {cache_key} to PRIMARY channel {primary_id} ({len(p_msgs)} msg)")
         except Exception as e:
+            record_channel_failure(primary_id, e)
             logger.warning(f"Primary archive upload failed ({primary_id}) for {cache_key}: {e}")
 
-    # Mirror from primary -> backup (0 upload bandwidth!), OR failover upload to backup if primary failed
-    if backup_id and backup_id != primary_id:
+    # Mirror from primary -> backup (0 upload bandwidth!), OR failover upload to backup if primary failed/in cooldown
+    if backup_id and backup_id != primary_id and not is_channel_in_cooldown(backup_id):
         if saved_primary_msgs and saved_primary_id:
             saved_backup_msgs = await _mirror_messages(bot, saved_primary_id, backup_id, saved_primary_msgs)
             if saved_backup_msgs:
                 saved_backup_id = backup_id
+                record_channel_success(backup_id)
                 logger.info(f"Mirrored {cache_key} to BACKUP channel {backup_id} ({len(saved_backup_msgs)} msg)")
+            else:
+                record_channel_failure(backup_id, "mirror copy returned empty")
         else:
             try:
                 b_msgs, records = await _upload_items_to_channel(bot, backup_id, result, arch_caption, send_as_file=send_as_file)
                 saved_backup_id = backup_id
                 saved_backup_msgs = b_msgs
+                record_channel_success(backup_id)
                 logger.info(f"Failover archived {cache_key} to BACKUP channel {backup_id} ({len(b_msgs)} msg)")
             except Exception as e:
+                record_channel_failure(backup_id, e)
                 logger.warning(f"Backup archive upload failed ({backup_id}) for {cache_key}: {e}")
 
     if not records:
@@ -536,7 +606,7 @@ async def copy_from_archive_failover(
         ("BACKUP", archived.backup_channel_id, archived.backup_message_ids_json),
     ]
     for label, ch_id, msgs_json in sources:
-        if not ch_id or not msgs_json:
+        if not ch_id or not msgs_json or is_channel_in_cooldown(ch_id):
             continue
         try:
             msg_ids = json.loads(msgs_json)
@@ -567,8 +637,10 @@ async def copy_from_archive_failover(
                         text="✨ گزینه‌های بیشتر برای این محتوا:",
                         reply_markup=reply_markup,
                     )
+            record_channel_success(ch_id)
             logger.info(f"Delivered {archived.cache_key} via {label} archive channel {ch_id}")
             return True
         except Exception as e:
+            record_channel_failure(ch_id, e)
             logger.warning(f"Copy from {label} archive channel {ch_id} failed for {archived.cache_key}: {e}")
     return False

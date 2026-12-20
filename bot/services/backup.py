@@ -26,6 +26,16 @@ def ensure_backup_dir() -> Path:
     return BACKUP_DIR
 
 
+def _get_sqlite_db_path() -> Path:
+    """Resolves the active SQLite database file path from DATABASE_URL (fallback: data/bot.db)."""
+    raw = (settings.DATABASE_URL or "").strip()
+    if ":///" in raw:
+        path_part = raw.split(":///", 1)[1].split("?", 1)[0]
+        if path_part and path_part != ":memory:":
+            return Path(path_part)
+    return settings.DATA_DIR / "bot.db"
+
+
 def create_backup_zip(output_path: Optional[Path] = None) -> Path:
     """
     Creates a full ZIP archive containing the SQLite database (using safe online backup)
@@ -41,7 +51,7 @@ def create_backup_zip(output_path: Optional[Path] = None) -> Path:
 
     try:
         # 1. Online SQLite Backup to prevent locks or corrupted data
-        db_path = settings.DATA_DIR / "bot.db"
+        db_path = _get_sqlite_db_path()
         temp_db_path = temp_extract_dir / "bot.db"
         if db_path.exists():
             with closing(sqlite3.connect(str(db_path))) as src_conn:
@@ -123,14 +133,59 @@ def restore_backup_zip(zip_path: Path) -> Tuple[bool, str]:
         except Exception as e:
             return False, f"خطا در خواندن فایل دیتابیس استخراج‌شده: {e}"
 
-        # 2. Make rollback backup of current state
-        live_db = settings.DATA_DIR / "bot.db"
+        # 2. Make rollback backup of current state (WAL-safe online backup!)
+        live_db = _get_sqlite_db_path()
         if live_db.exists():
             rollback_db = BACKUP_DIR / f"rollback_db_{timestamp_str}.bak"
-            shutil.copy2(live_db, rollback_db)
+            with closing(sqlite3.connect(str(live_db))) as cur_conn:
+                with closing(sqlite3.connect(str(rollback_db))) as rb_conn:
+                    cur_conn.backup(rb_conn)
 
-        # 3. Replace database file
-        shutil.copy2(restored_db, live_db)
+        # 3. Restore database safely via SQLite online backup (prevents stale WAL/SHM clobbering!)
+        with closing(sqlite3.connect(str(restored_db))) as src_conn:
+            with closing(sqlite3.connect(str(live_db))) as dst_conn:
+                src_conn.backup(dst_conn)
+                try:
+                    dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                except Exception:
+                    pass
+
+        # Re-sync archive channels cooldowns & Telegram API keys from restored system_settings
+        restored_channels_count = 0
+        try:
+            with closing(sqlite3.connect(str(live_db))) as verify_conn:
+                cur = verify_conn.cursor()
+                cur.execute(
+                    "SELECT key, value FROM system_settings WHERE key IN "
+                    "('archive_primary_channel_id','archive_backup_channel_id','telegram_api_id','telegram_api_hash','local_bot_api_url')"
+                )
+                kv = dict(cur.fetchall())
+                for ch_key in ("archive_primary_channel_id", "archive_backup_channel_id"):
+                    if str(kv.get(ch_key) or "").strip():
+                        restored_channels_count += 1
+                from bot.services.archive import update_env_key, record_channel_success
+                for ch_key in ("archive_primary_channel_id", "archive_backup_channel_id"):
+                    raw_cid = str(kv.get(ch_key) or "").strip()
+                    if raw_cid.lstrip("-").isdigit():
+                        record_channel_success(int(raw_cid))
+                env_map = {
+                    "telegram_api_id": "TELEGRAM_API_ID",
+                    "telegram_api_hash": "TELEGRAM_API_HASH",
+                    "local_bot_api_url": "LOCAL_BOT_API_URL",
+                }
+                for db_k, env_k in env_map.items():
+                    if db_k in kv:
+                        val = str(kv[db_k] or "").strip()
+                        if val:
+                            update_env_key(env_k, val)
+                            if env_k == "TELEGRAM_API_ID":
+                                settings.TELEGRAM_API_ID = val
+                            elif env_k == "TELEGRAM_API_HASH":
+                                settings.TELEGRAM_API_HASH = val
+                            elif env_k == "LOCAL_BOT_API_URL":
+                                settings.LOCAL_BOT_API_URL = val
+        except Exception as e:
+            logger.debug(f"Post-restore settings sync skipped: {e}")
 
         # 4. Restore cookies if present
         restored_cookies_dir = temp_dir / "cookies"
@@ -148,10 +203,11 @@ def restore_backup_zip(zip_path: Path) -> Tuple[bool, str]:
 
         return True, (
             "✅ **بازیابی نسخه پشتیبان با موفقیت کامل انجام شد!**\n\n"
-            f"• پایگاه داده (bot.db) جایگزین و همگام‌سازی شد.\n"
+            f"• پایگاه داده (bot.db) به‌صورت ایمن (WAL-safe) جایگزین و همگام‌سازی شد.\n"
+            f"• کانال‌های آرشیو شناسایی‌شده: **{restored_channels_count} کانال**\n"
             f"• تعداد کوکی‌های بازگردانده شده: **{restored_cookie_count} اکانت**\n"
             "• اکانت‌های فعال مجدداً اسکن و آماده به کار شدند.\n"
-            "💡 یک نسخه پشتیبان از حالت قبلی دیتابیس جهت اطمینان در سرور ذخیره شده است."
+            "💡 در صورت تغییر `LOCAL_BOT_API_URL` در بکاپ، یک‌بار ربات را ری‌استارت کنید."
         )
 
     except Exception as e:

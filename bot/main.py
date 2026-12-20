@@ -66,18 +66,24 @@ async def main():
     await init_db()
     logger.info("Database schema initialized.")
 
-    # 2. Setup Bot & Dispatcher (use LOCAL_BOT_API_URL from .env OR configured via /admin in DB)
+    # 2. Setup Bot & Dispatcher (load API_ID / API_HASH / LOCAL_BOT_API_URL from DB as well as .env)
     session = None
     active_local_api = (settings.LOCAL_BOT_API_URL or "").strip()
     try:
         from bot.database.session import get_db_session
         from bot.database import crud
         async with get_db_session() as db_sess:
+            db_api_id = await crud.get_system_setting(db_sess, "telegram_api_id", None)
+            db_api_hash = await crud.get_system_setting(db_sess, "telegram_api_hash", None)
             db_local = await crud.get_system_setting(db_sess, "local_bot_api_url", None)
+            if db_api_id:
+                settings.TELEGRAM_API_ID = str(db_api_id).strip()
+            if db_api_hash:
+                settings.TELEGRAM_API_HASH = str(db_api_hash).strip()
             if db_local is not None:
                 active_local_api = str(db_local).strip()
     except Exception as e:
-        logger.debug(f"Could not read local_bot_api_url from DB: {e}")
+        logger.debug(f"Could not read API settings from DB: {e}")
 
     if active_local_api:
         settings.LOCAL_BOT_API_URL = active_local_api

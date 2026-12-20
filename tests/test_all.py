@@ -846,6 +846,52 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(toggled_c, not before_c)
         self.assertEqual(await toggle_auto_compress(), before_c)
 
+        # 6. Circuit breaker puts dead channels in cooldown so bot never stalls
+        from bot.services.archive import (
+            is_channel_in_cooldown, record_channel_failure, record_channel_success
+        )
+        dead_cid = -1007777777777
+        record_channel_success(dead_cid)
+        self.assertFalse(is_channel_in_cooldown(dead_cid))
+        record_channel_failure(dead_cid, "Bad Request: chat not found")
+        self.assertTrue(is_channel_in_cooldown(dead_cid))
+        record_channel_success(dead_cid)
+        self.assertFalse(is_channel_in_cooldown(dead_cid))
+
+    async def test_15_backup_preserves_archive_channels(self):
+        """Verify WAL-safe backup/restore preserves archive channel settings across restores."""
+        import tempfile
+        from pathlib import Path
+        from bot.services import backup as backup_mod
+        from bot.services.archive import get_archive_config, set_archive_channel
+
+        await set_archive_channel("primary", -1003333333333, "Persisted Primary")
+        await set_archive_channel("backup", -1004444444444, "Persisted Backup")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            orig_backup_dir = backup_mod.BACKUP_DIR
+            orig_cookies_dir = settings.COOKIES_DIR
+            backup_mod.BACKUP_DIR = tdir
+            settings.COOKIES_DIR = tdir / "empty_cookies"
+            settings.COOKIES_DIR.mkdir()
+            try:
+                zpath = backup_mod.create_backup_zip(tdir / "arch_test.zip")
+                # Clear settings on live DB, then restore backup!
+                await set_archive_channel("primary", None, "")
+                await set_archive_channel("backup", None, "")
+                ok, msg = backup_mod.restore_backup_zip(zpath)
+                self.assertTrue(ok, msg)
+                self.assertIn("2 کانال", msg)
+                cfg = await get_archive_config()
+                self.assertEqual(cfg["primary_id"], -1003333333333)
+                self.assertEqual(cfg["backup_id"], -1004444444444)
+            finally:
+                backup_mod.BACKUP_DIR = orig_backup_dir
+                settings.COOKIES_DIR = orig_cookies_dir
+                await set_archive_channel("primary", None, "")
+                await set_archive_channel("backup", None, "")
+
 
 if __name__ == "__main__":
     unittest.main()

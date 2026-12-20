@@ -18,7 +18,7 @@ from bot.services.archive import (
     get_telegram_api_config, save_telegram_api_setting,
     mask_secret, test_local_bot_api_url,
     is_auto_compress_enabled, toggle_auto_compress,
-    _clean_chat_id_text,
+    is_channel_in_cooldown, _clean_chat_id_text,
 )
 from bot.utils.keyboards import get_admin_reply_keyboard, ikb_btn
 from bot.utils.telegram_helpers import safe_answer, safe_edit, safe_md
@@ -78,8 +78,19 @@ async def _render_archive_panel() -> tuple[str, InlineKeyboardMarkup]:
     size_mb = stats["total_bytes"] / (1024 * 1024)
     size_str = f"{size_mb:.1f} MB" if size_mb < 1024 else f"{size_mb / 1024:.2f} GB"
 
-    p_line = f"🟢 **{safe_md(cfg['primary_title'] or 'کانال اصلی')}** (`{cfg['primary_id']}`)" if cfg["primary_id"] else "⚪ تنظیم نشده"
-    b_line = f"🟢 **{safe_md(cfg['backup_title'] or 'کانال پشتیبانی')}** (`{cfg['backup_id']}`)" if cfg["backup_id"] else "⚪ تنظیم نشده"
+    if cfg["primary_id"]:
+        p_icon = "🟡" if is_channel_in_cooldown(cfg["primary_id"]) else "🟢"
+        p_note = " *(موقتاً خارج از دسترس)*" if is_channel_in_cooldown(cfg["primary_id"]) else ""
+        p_line = f"{p_icon} **{safe_md(cfg['primary_title'] or 'کانال اصلی')}** (`{cfg['primary_id']}`){p_note}"
+    else:
+        p_line = "⚪ تنظیم نشده"
+
+    if cfg["backup_id"]:
+        b_icon = "🟡" if is_channel_in_cooldown(cfg["backup_id"]) else "🟢"
+        b_note = " *(موقتاً خارج از دسترس)*" if is_channel_in_cooldown(cfg["backup_id"]) else ""
+        b_line = f"{b_icon} **{safe_md(cfg['backup_title'] or 'کانال پشتیبانی')}** (`{cfg['backup_id']}`){b_note}"
+    else:
+        b_line = "⚪ تنظیم نشده"
     if settings.LOCAL_BOT_API_URL:
         api_line = "🟢 Local Bot API فعال (تا ۲ گیگ)"
     elif auto_comp:
