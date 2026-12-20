@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     INSTAGRAM_COOKIES_PATH: Optional[str] = None
     ALLOW_GROUP_DOWNLOADS: bool = True
     LOCAL_BOT_API_URL: Optional[str] = None  # e.g., http://localhost:8081 for Local Bot API Server (up to 2GB uploads)
+    TELEGRAM_API_ID: str = ""
+    TELEGRAM_API_HASH: str = ""
 
     # Directories
     DATA_DIR: Path = BASE_DIR / "data"

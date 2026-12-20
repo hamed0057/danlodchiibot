@@ -1,4 +1,5 @@
 import logging
+import re
 from aiogram import Router, F, Bot
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -15,6 +16,8 @@ from bot.services.archive import (
     KEY_ENABLED, KEY_INCLUDE_STORIES,
     get_archive_config, set_archive_channel,
     toggle_archive_setting, verify_channel_access,
+    get_telegram_api_config, save_telegram_api_setting,
+    mask_secret, test_local_bot_api_url,
 )
 from bot.utils.keyboards import get_admin_reply_keyboard, ikb_btn
 from bot.utils.telegram_helpers import safe_answer, safe_edit
@@ -29,6 +32,9 @@ REQ_BACKUP_ID = 702
 class ArchiveChannelState(StatesGroup):
     waiting_primary = State()
     waiting_backup = State()
+    waiting_api_id = State()
+    waiting_api_hash = State()
+    waiting_local_api_url = State()
 
 
 def _is_admin_filter(event) -> bool:
@@ -142,7 +148,7 @@ async def _render_archive_panel() -> tuple[str, InlineKeyboardMarkup]:
             )
         ],
         [
-            ikb_btn("🚀 راهنمای سقف ۲ گیگابایت", callback_data="arch_2gb_info"),
+            ikb_btn("🚀 تنظیم API و سقف ۲ گیگ", callback_data="arch_2gb_info", style="primary"),
             ikb_btn("🔙 منوی ادمین", callback_data="admin_menu"),
         ],
     ])
@@ -194,28 +200,187 @@ async def cb_arch_test(callback: CallbackQuery, bot: Bot):
     await callback.answer(f"{'✅' if ok else '❌'} {title}: {msg}"[:190], show_alert=True)
 
 
-@router.callback_query(F.data == "arch_2gb_info")
-async def cb_arch_2gb_info(callback: CallbackQuery):
+async def _render_api_2gb_panel() -> tuple[str, InlineKeyboardMarkup]:
+    cfg = await get_telegram_api_config()
+    api_id_str = f"🟢 `{cfg['api_id']}`" if cfg["api_id"] else "⚪ تنظیم نشده"
+    api_hash_str = f"🟢 `{mask_secret(cfg['api_hash'])}`" if cfg["api_hash"] else "⚪ تنظیم نشده"
+    local_url_str = f"🟢 `{cfg['local_api_url']}`" if cfg["local_api_url"] else "🟡 خاموش (فشرده‌سازی خودکار بالای ۵۰MB فعال است)"
+
     text = (
-        "🚀 **رفع کامل محدودیت ۵۰ مگابایت تلگرام**\n\n"
-        "۱) **فشرده‌سازی خودکار هوشمند (همین الان فعال ✅):**\n"
-        "اگر ویدیویی بین ۵۰ تا ~۱۵۰ مگابایت باشد، ربات بدون نیاز به هیچ تنظیم اضافه‌ای "
-        "خودکار نسخه باکیفیت زیر ۴۸ مگابایت می‌سازد و ارسال می‌کند.\n\n"
-        "۲) **سقف واقعی ۲ گیگابایت (Local Bot API Server):**\n"
-        "برای ارسال بدون فشرده‌سازی فایل‌های تا **۲ گیگابایت**:\n"
-        "• از `my.telegram.org` مقادیر `API_ID` و `API_HASH` رایگان بگیرید.\n"
-        "• در `.env` قرار دهید:\n"
-        "`TELEGRAM_API_ID=...`\n"
-        "`TELEGRAM_API_HASH=...`\n"
-        "`LOCAL_BOT_API_URL=http://telegram-bot-api:8081`\n"
-        "• اجرا با داکر:\n"
+        "🚀 **تنظیمات API تلگرام و سقف ۲ گیگابایت**\n\n"
+        f"• **API_ID:** {api_id_str}\n"
+        f"• **API_HASH:** {api_hash_str}\n"
+        f"• **Local Bot API URL:** {local_url_str}\n\n"
+        "💡 *مقادیر `API_ID` و `API_HASH` رایگان از `https://my.telegram.org` دریافت می‌شوند و پس از ثبت همینجا، "
+        "خودکار در دیتابیس و فایل `.env` ذخیره می‌شوند (پیام حاوی `API_HASH` هم بلافاصله برای امنیت پاک می‌شود).*\n\n"
+        "📌 *برای فعال‌سازی کامل سقف ۲ گیگابایت، پس از ثبت `API_ID` و `API_HASH` سرویس `local-api` را اجرا و آدرس آن را وارد و ری‌استارت کنید:*\n"
         "`docker compose --profile local-api up -d --build`"
     )
-    kb = InlineKeyboardMarkup(inline_keyboard=[[
-        ikb_btn("🔙 بازگشت به کانال‌های آرشیو", callback_data="admin_archive", style="primary")
-    ]])
+
+    rows = [
+        [
+            ikb_btn("✏️ تغییر API_ID" if cfg["api_id"] else "➕ ثبت API_ID", callback_data="api_set:id", style="primary"),
+            ikb_btn("✏️ تغییر API_HASH" if cfg["api_hash"] else "➕ ثبت API_HASH", callback_data="api_set:hash", style="primary"),
+        ],
+        [
+            ikb_btn(
+                "✏️ تغییر Local API URL" if cfg["local_api_url"] else "➕ ثبت Local API URL",
+                callback_data="api_set:url",
+                style="success" if cfg["local_api_url"] else None,
+            ),
+        ],
+    ]
+    util_row = []
+    if cfg["local_api_url"]:
+        util_row.append(ikb_btn("🧪 تست اتصال", callback_data="api_test_local"))
+        util_row.append(ikb_btn("🗑 حذف URL", callback_data="api_clear:url", style="danger"))
+    if util_row:
+        rows.append(util_row)
+
+    if cfg["api_id"] or cfg["api_hash"]:
+        rows.append([
+            ikb_btn("🗑 پاک کردن API_ID و API_HASH", callback_data="api_clear:creds", style="danger"),
+        ])
+
+    rows.append([
+        ikb_btn("🔙 بازگشت به کانال‌های آرشیو", callback_data="admin_archive"),
+    ])
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data == "arch_2gb_info")
+async def cb_arch_2gb_info(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    text, kb = await _render_api_2gb_panel()
     await safe_edit(callback.message, text, reply_markup=kb)
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("api_set:"))
+async def cb_api_set_prompt(callback: CallbackQuery, state: FSMContext):
+    target = callback.data.split(":", 1)[1]
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        ikb_btn("❌ انصراف", callback_data="arch_2gb_info", style="danger")
+    ]])
+    if target == "id":
+        await state.set_state(ArchiveChannelState.waiting_api_id)
+        await safe_edit(
+            callback.message,
+            "🔢 **ثبت `TELEGRAM_API_ID`**\n\n"
+            "عدد `App api_id` دریافتی از `my.telegram.org` را همینجا ارسال کنید:\n*(مثال: `12345678`)*",
+            reply_markup=kb,
+        )
+    elif target == "hash":
+        await state.set_state(ArchiveChannelState.waiting_api_hash)
+        await safe_edit(
+            callback.message,
+            "🔑 **ثبت `TELEGRAM_API_HASH`**\n\n"
+            "رشته ۳۲ کاراکتری `App api_hash` دریافتی از `my.telegram.org` را ارسال کنید:\n"
+            "🛡 *برای امنیت، پیام شما بلافاصله پس از ذخیره از چت حذف می‌شود.*",
+            reply_markup=kb,
+        )
+    elif target == "url":
+        await state.set_state(ArchiveChannelState.waiting_local_api_url)
+        await safe_edit(
+            callback.message,
+            "🌐 **ثبت `LOCAL_BOT_API_URL`**\n\n"
+            "آدرس سرور Local Bot API را ارسال کنید:\n"
+            "• داکر: `http://telegram-bot-api:8081`\n"
+            "• لوکال سرور: `http://127.0.0.1:8081`",
+            reply_markup=kb,
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("api_clear:"))
+async def cb_api_clear(callback: CallbackQuery):
+    target = callback.data.split(":", 1)[1]
+    if target == "url":
+        await save_telegram_api_setting("LOCAL_BOT_API_URL", "")
+        await callback.answer("🗑 آدرس Local API حذف شد (پس از ری‌استارت اعمال می‌شود).", show_alert=True)
+    elif target == "creds":
+        await save_telegram_api_setting("TELEGRAM_API_ID", "")
+        await save_telegram_api_setting("TELEGRAM_API_HASH", "")
+        await callback.answer("🗑 API_ID و API_HASH پاک شدند.", show_alert=True)
+    text, kb = await _render_api_2gb_panel()
+    await safe_edit(callback.message, text, reply_markup=kb)
+
+
+@router.callback_query(F.data == "api_test_local")
+async def cb_api_test_local(callback: CallbackQuery):
+    cfg = await get_telegram_api_config()
+    if not cfg["local_api_url"]:
+        await callback.answer("ابتدا Local API URL را ثبت کنید.", show_alert=True)
+        return
+    ok, msg = await test_local_bot_api_url(cfg["local_api_url"], settings.BOT_TOKEN)
+    await callback.answer(f"{'✅' if ok else '❌'} {msg}"[:190], show_alert=True)
+
+
+@router.message(ArchiveChannelState.waiting_api_id, F.text)
+async def handle_api_id_input(message: Message, state: FSMContext):
+    val = (message.text or "").strip()
+    if val == "/cancel":
+        await state.clear()
+        text, kb = await _render_api_2gb_panel()
+        await safe_answer(message, text, reply_markup=kb)
+        return
+    if not val.isdigit() or not (4 <= len(val) <= 12):
+        await safe_answer(message, "⚠️ `API_ID` باید فقط عدد باشد (۴ تا ۱۲ رقم). لطفاً دوباره ارسال کنید یا `/cancel` بزنید.")
+        return
+    await save_telegram_api_setting("TELEGRAM_API_ID", val)
+    await state.clear()
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    text, kb = await _render_api_2gb_panel()
+    await safe_answer(message, f"✅ **API_ID با موفقیت ذخیره شد.**\n\n{text}", reply_markup=kb)
+
+
+@router.message(ArchiveChannelState.waiting_api_hash, F.text)
+async def handle_api_hash_input(message: Message, state: FSMContext):
+    val = (message.text or "").strip().lower()
+    if val == "/cancel":
+        await state.clear()
+        text, kb = await _render_api_2gb_panel()
+        await safe_answer(message, text, reply_markup=kb)
+        return
+    if not re.fullmatch(r"[0-9a-f]{32}", val):
+        await safe_answer(message, "⚠️ `API_HASH` باید یک رشته ۳۲ کاراکتری (شامل اعداد و حروف `a-f`) باشد. دوباره ارسال کنید یا `/cancel` بزنید.")
+        return
+    await save_telegram_api_setting("TELEGRAM_API_HASH", val)
+    await state.clear()
+    # Immediately remove sensitive hash message from Telegram chat history!
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    text, kb = await _render_api_2gb_panel()
+    await safe_answer(message, f"✅ **API_HASH با موفقیت ذخیره و پیام شما حذف شد.**\n\n{text}", reply_markup=kb)
+
+
+@router.message(ArchiveChannelState.waiting_local_api_url, F.text)
+async def handle_local_api_url_input(message: Message, state: FSMContext):
+    val = (message.text or "").strip().rstrip("/")
+    if val == "/cancel":
+        await state.clear()
+        text, kb = await _render_api_2gb_panel()
+        await safe_answer(message, text, reply_markup=kb)
+        return
+    if not re.match(r"^https?://[^\s/]+(?::\d+)?(?:/[^\s]*)?$", val, re.IGNORECASE):
+        await safe_answer(message, "⚠️ فرمت آدرس معتبر نیست. مثال: `http://127.0.0.1:8081` یا `http://telegram-bot-api:8081`")
+        return
+
+    ok, test_msg = await test_local_bot_api_url(val, settings.BOT_TOKEN)
+    await save_telegram_api_setting("LOCAL_BOT_API_URL", val)
+    await state.clear()
+    note = (
+        f"✅ **آدرس ذخیره شد و اتصال برقرار است!**\n_{test_msg}_\n🔄 برای فعال‌سازی روی ربات، یک‌بار ربات را **ری‌استارت** کنید."
+        if ok else
+        f"⚠️ **آدرس ذخیره شد، اما فعلاً در دسترس نیست:**\n_{test_msg}_\n💡 پس از راه‌اندازی سرور Local Bot API، دکمه **تست اتصال** را بزنید و ربات را ری‌استارت کنید."
+    )
+    text, kb = await _render_api_2gb_panel()
+    await safe_answer(message, f"{note}\n\n{text}", reply_markup=kb)
 
 
 @router.callback_query(F.data.startswith("arch_pick:"))

@@ -1,12 +1,16 @@
 import json
 import logging
+import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import aiohttp
 from aiogram import Bot
 from aiogram.types import (
     FSInputFile, InputMediaDocument, InputMediaPhoto, InputMediaVideo,
 )
 
+from bot.config import BASE_DIR, settings
 from bot.database import crud
 from bot.database.models import ArchivedMedia
 from bot.database.session import get_db_session
@@ -20,6 +24,12 @@ KEY_PRIMARY_ID = "archive_primary_channel_id"
 KEY_PRIMARY_TITLE = "archive_primary_channel_title"
 KEY_BACKUP_ID = "archive_backup_channel_id"
 KEY_BACKUP_TITLE = "archive_backup_channel_title"
+
+KEY_API_ID = "telegram_api_id"
+KEY_API_HASH = "telegram_api_hash"
+KEY_LOCAL_API_URL = "local_bot_api_url"
+
+_ENV_SYNC_ALLOWLIST = {"TELEGRAM_API_ID", "TELEGRAM_API_HASH", "LOCAL_BOT_API_URL"}
 
 
 def _parse_int(val: Any) -> Optional[int]:
@@ -358,6 +368,112 @@ async def archive_and_mirror_upload(
             total_size=total_size,
         )
     return records
+
+
+def mask_secret(val: str) -> str:
+    """Masks sensitive strings (like API_HASH) for safe display inside Telegram."""
+    v = (val or "").strip()
+    if not v:
+        return ""
+    if len(v) <= 8:
+        return "•" * len(v)
+    return f"{v[:4]}{'•' * min(12, len(v) - 8)}{v[-4:]}"
+
+
+def update_env_key(key: str, value: str, env_path: Optional[Path] = None) -> bool:
+    """Safely updates a single allowlisted key inside .env without touching any other line."""
+    if key not in _ENV_SYNC_ALLOWLIST:
+        return False
+    # Guard against newline injection
+    clean_val = re.sub(r"[\r\n]", "", str(value or "").strip())
+    target = env_path or (BASE_DIR / ".env")
+    if not target.exists():
+        try:
+            target.write_text(f"{key}={clean_val}\n", encoding="utf-8")
+            return True
+        except Exception as e:
+            logger.warning(f"Failed creating .env for {key}: {e}")
+            return False
+
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+        pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        updated = False
+        new_lines = []
+        for line in lines:
+            if pattern.match(line):
+                new_lines.append(f"{key}={clean_val}")
+                updated = True
+            else:
+                new_lines.append(line)
+        if not updated:
+            new_lines.append(f"{key}={clean_val}")
+        target.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        return True
+    except Exception as e:
+        logger.warning(f"Failed updating .env key {key}: {e}")
+        return False
+
+
+async def get_telegram_api_config() -> Dict[str, str]:
+    """Reads TELEGRAM_API_ID, TELEGRAM_API_HASH, and LOCAL_BOT_API_URL (DB with .env fallback)."""
+    async with get_db_session() as session:
+        db_api_id = await crud.get_system_setting(session, KEY_API_ID, None)
+        db_api_hash = await crud.get_system_setting(session, KEY_API_HASH, None)
+        db_local_url = await crud.get_system_setting(session, KEY_LOCAL_API_URL, None)
+
+    api_id = str(db_api_id).strip() if db_api_id not in (None, "") else str(settings.TELEGRAM_API_ID or "").strip()
+    api_hash = str(db_api_hash).strip() if db_api_hash not in (None, "") else str(settings.TELEGRAM_API_HASH or "").strip()
+    local_url = (
+        str(db_local_url).strip()
+        if db_local_url is not None
+        else str(settings.LOCAL_BOT_API_URL or "").strip()
+    )
+    return {
+        "api_id": api_id,
+        "api_hash": api_hash,
+        "local_api_url": local_url,
+    }
+
+
+async def save_telegram_api_setting(env_key: str, value: str) -> None:
+    """Saves setting both in SystemSetting (DB) and .env (safe allowlist)."""
+    db_map = {
+        "TELEGRAM_API_ID": KEY_API_ID,
+        "TELEGRAM_API_HASH": KEY_API_HASH,
+        "LOCAL_BOT_API_URL": KEY_LOCAL_API_URL,
+    }
+    if env_key not in db_map:
+        return
+    clean_val = re.sub(r"[\r\n]", "", str(value or "").strip())
+    async with get_db_session() as session:
+        await crud.set_system_setting(session, db_map[env_key], clean_val)
+    update_env_key(env_key, clean_val)
+    if env_key == "TELEGRAM_API_ID":
+        settings.TELEGRAM_API_ID = clean_val
+    elif env_key == "TELEGRAM_API_HASH":
+        settings.TELEGRAM_API_HASH = clean_val
+    elif env_key == "LOCAL_BOT_API_URL":
+        settings.LOCAL_BOT_API_URL = clean_val or None
+
+
+async def test_local_bot_api_url(base_url: str, bot_token: str) -> Tuple[bool, str]:
+    """Quickly checks whether a Local Bot API Server responds at base_url."""
+    clean = (base_url or "").strip().rstrip("/")
+    if not clean or not re.match(r"^https?://[^\s/]+(?::\d+)?(?:/[^\s]*)?$", clean, re.IGNORECASE):
+        return False, "فرمت آدرس نامعتبر است (مثال: http://127.0.0.1:8081)."
+    endpoint = f"{clean}/bot{bot_token}/getMe"
+    try:
+        timeout = aiohttp.ClientTimeout(total=6)
+        async with aiohttp.ClientSession(timeout=timeout) as sess:
+            async with sess.get(endpoint) as resp:
+                data = await resp.json(content_type=None)
+                if resp.status == 200 and isinstance(data, dict) and data.get("ok"):
+                    uname = (data.get("result") or {}).get("username") or ""
+                    return True, f"اتصال به Local Bot API موفق بود! (@{uname})"
+                return False, f"پاسخ غیرمنتظره از سرور (HTTP {resp.status})."
+    except Exception as e:
+        return False, f"سرور در دسترس نیست: {str(e)[:90]}"
 
 
 async def copy_from_archive_failover(

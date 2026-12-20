@@ -813,6 +813,22 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(out)
             self.assertTrue(out.exists() and 10_000 < out.stat().st_size <= 400_000)
 
+        # 4. In-bot API_ID / API_HASH masking & safe .env updater (allowlist + newline guard)
+        from bot.services.archive import mask_secret, update_env_key
+        self.assertEqual(mask_secret("0123456789abcdef0123456789abcdef"), "0123••••••••••••cdef")
+        with tempfile.TemporaryDirectory() as tmp:
+            env_p = Path(tmp) / ".env"
+            env_p.write_text("BOT_TOKEN=keep_me\n# comment\nTELEGRAM_API_ID=11111\n", encoding="utf-8")
+            self.assertFalse(update_env_key("BOT_TOKEN", "hacked", env_path=env_p))
+            self.assertTrue(update_env_key("TELEGRAM_API_ID", "99999\nEVIL=1", env_path=env_p))
+            self.assertTrue(update_env_key("TELEGRAM_API_HASH", "a" * 32, env_path=env_p))
+            content = env_p.read_text(encoding="utf-8")
+            self.assertIn("BOT_TOKEN=keep_me", content)
+            self.assertIn("# comment", content)
+            self.assertIn("TELEGRAM_API_ID=99999EVIL=1", content)
+            self.assertNotIn("\nEVIL=1", content)
+            self.assertIn(f"TELEGRAM_API_HASH={'a' * 32}", content)
+
 
 if __name__ == "__main__":
     unittest.main()
