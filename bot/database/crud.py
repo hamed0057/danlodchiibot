@@ -1463,3 +1463,349 @@ async def get_archive_stats(session: AsyncSession) -> Dict[str, Any]:
     )).scalar() or 0
     return {"count": count, "total_bytes": total_bytes}
 
+
+# -------------------------------------------------------------
+# Admin Story Monitor & Unified Activity Feed Queries
+# -------------------------------------------------------------
+async def get_story_monitors_admin(
+    session: AsyncSession,
+    active_only: bool = True,
+    query: Optional[str] = None,
+    limit: int = 8,
+    offset: int = 0,
+) -> Tuple[List[Tuple[StoryMonitor, Optional[User]]], int]:
+    """Lists story monitor subscriptions joined with User info, with optional filter & search."""
+    base_stmt = select(StoryMonitor, User).outerjoin(User, StoryMonitor.user_id == User.telegram_id)
+    count_stmt = select(func.count(StoryMonitor.id)).outerjoin(User, StoryMonitor.user_id == User.telegram_id)
+
+    conditions = []
+    if active_only:
+        conditions.append(StoryMonitor.is_active == True)
+
+    if query:
+        q = query.strip().lstrip("@").lower()
+        if q.isdigit():
+            conditions.append(or_(
+                StoryMonitor.user_id == int(q),
+                func.lower(StoryMonitor.target_username).contains(q),
+            ))
+        else:
+            conditions.append(or_(
+                func.lower(StoryMonitor.target_username).contains(q),
+                func.lower(func.coalesce(User.username, "")).contains(q),
+                func.lower(func.coalesce(User.first_name, "")).contains(q),
+            ))
+
+    if conditions:
+        base_stmt = base_stmt.where(and_(*conditions))
+        count_stmt = count_stmt.where(and_(*conditions))
+
+    total = (await session.execute(count_stmt)).scalar() or 0
+    stmt = (
+        base_stmt
+        .order_by(desc(StoryMonitor.is_active), desc(StoryMonitor.created_at))
+        .limit(limit)
+        .offset(offset)
+    )
+    rows = list((await session.execute(stmt)).all())
+    return rows, total
+
+
+async def get_story_monitors_grouped_by_page(
+    session: AsyncSession,
+    limit: int = 6,
+    offset: int = 0,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Groups active StoryMonitor rows by Instagram target page with all subscribing users."""
+    stmt = (
+        select(StoryMonitor, User)
+        .outerjoin(User, StoryMonitor.user_id == User.telegram_id)
+        .where(StoryMonitor.is_active == True)
+        .order_by(StoryMonitor.target_username, desc(StoryMonitor.created_at))
+    )
+    rows = list((await session.execute(stmt)).all())
+    grouped: Dict[str, Dict[str, Any]] = {}
+    for mon, user in rows:
+        t = mon.target_username.lower()
+        if t not in grouped:
+            grouped[t] = {
+                "target_username": t,
+                "count": 0,
+                "last_checked_at": mon.last_checked_at,
+                "last_notified_at": mon.last_notified_at,
+                "last_story_count": mon.last_story_count or 0,
+                "users": [],
+            }
+        entry = grouped[t]
+        entry["count"] += 1
+        if mon.last_checked_at and (not entry["last_checked_at"] or mon.last_checked_at > entry["last_checked_at"]):
+            entry["last_checked_at"] = mon.last_checked_at
+        if mon.last_notified_at and (not entry["last_notified_at"] or mon.last_notified_at > entry["last_notified_at"]):
+            entry["last_notified_at"] = mon.last_notified_at
+        entry["last_story_count"] = max(entry["last_story_count"], mon.last_story_count or 0)
+        entry["users"].append({
+            "monitor_id": mon.id,
+            "user_id": mon.user_id,
+            "username": user.username if user else None,
+            "first_name": user.first_name if user else None,
+            "created_at": mon.created_at,
+        })
+
+    ordered = sorted(grouped.values(), key=lambda x: (-x["count"], x["target_username"]))
+    total_pages = len(ordered)
+    return ordered[offset:offset + limit], total_pages
+
+
+async def get_all_story_monitors_for_export(
+    session: AsyncSession,
+    limit: int = 5000,
+) -> List[Tuple[StoryMonitor, Optional[User]]]:
+    stmt = (
+        select(StoryMonitor, User)
+        .outerjoin(User, StoryMonitor.user_id == User.telegram_id)
+        .order_by(desc(StoryMonitor.is_active), desc(StoryMonitor.created_at))
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).all())
+
+
+async def admin_remove_story_monitor_by_id(
+    session: AsyncSession,
+    monitor_id: int,
+) -> Optional[Tuple[str, int]]:
+    stmt = select(StoryMonitor).where(StoryMonitor.id == monitor_id)
+    mon = (await session.execute(stmt)).scalar_one_or_none()
+    if not mon:
+        return None
+    mon.is_active = False
+    await session.flush()
+    return mon.target_username, mon.user_id
+
+
+async def get_activity_summary_counts(session: AsyncSession) -> Dict[str, int]:
+    """Returns exact counts across every activity table for the admin Activity Hub."""
+    downloads = (await session.execute(select(func.count(Download.id)))).scalar() or 0
+    monitors_active = (await session.execute(
+        select(func.count(StoryMonitor.id)).where(StoryMonitor.is_active == True)
+    )).scalar() or 0
+    monitors_total = (await session.execute(select(func.count(StoryMonitor.id)))).scalar() or 0
+    story_views = (await session.execute(select(func.count(StoryProfileView.id)))).scalar() or 0
+    referrals = (await session.execute(select(func.count(Referral.id)))).scalar() or 0
+    users = (await session.execute(select(func.count(User.id)))).scalar() or 0
+    tickets_total = (await session.execute(select(func.count(SupportTicket.id)))).scalar() or 0
+    tickets_open = (await session.execute(
+        select(func.count(SupportTicket.id)).where(SupportTicket.status == "OPEN")
+    )).scalar() or 0
+    exemptions_pending = (await session.execute(
+        select(func.count(ExemptionRequest.id)).where(ExemptionRequest.status == "PENDING")
+    )).scalar() or 0
+    admin_logs = (await session.execute(select(func.count(AdminLog.id)))).scalar() or 0
+    return {
+        "downloads": downloads,
+        "monitors_active": monitors_active,
+        "monitors_total": monitors_total,
+        "story_views": story_views,
+        "referrals": referrals,
+        "users": users,
+        "tickets_total": tickets_total,
+        "tickets_open": tickets_open,
+        "exemptions_pending": exemptions_pending,
+        "admin_logs": admin_logs,
+    }
+
+
+async def get_unified_activity_feed(
+    session: AsyncSession,
+    category: str = "all",
+    limit: int = 8,
+    offset: int = 0,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """
+    Returns an accurately ordered chronological feed of ALL bot activities across tables:
+    categories: 'all' | 'downloads' | 'monitors' | 'story_views' | 'users' | 'tickets' | 'admin_logs'
+    """
+    fetch_n = min(max(offset + limit + 10, 40), 250)
+    events: List[Dict[str, Any]] = []
+
+    def _u_info(user: Optional[User], uid: int) -> Dict[str, Any]:
+        return {
+            "user_id": uid,
+            "username": user.username if user else None,
+            "first_name": user.first_name if user else None,
+        }
+
+    # Pre-fetch user map for referrals/admin logs when needed
+    async def _user_map(ids: List[int]) -> Dict[int, User]:
+        clean_ids = list({i for i in ids if i})
+        if not clean_ids:
+            return {}
+        res = await session.execute(select(User).where(User.telegram_id.in_(clean_ids)))
+        return {u.telegram_id: u for u in res.scalars().all()}
+
+    if category in ("all", "downloads"):
+        q_limit = limit if category == "downloads" else fetch_n
+        q_offset = offset if category == "downloads" else 0
+        rows = (await session.execute(
+            select(Download, User)
+            .outerjoin(User, Download.user_id == User.telegram_id)
+            .order_by(desc(Download.created_at))
+            .limit(q_limit)
+            .offset(q_offset)
+        )).all()
+        for dl, u in rows:
+            events.append({
+                "kind": "download",
+                "id": dl.id,
+                "ts": dl.created_at or get_utc_now(),
+                "user": _u_info(u, dl.user_id),
+                "content_type": dl.content_type,
+                "platform": content_type_to_platform(dl.content_type) or dl.content_type,
+                "status": dl.status,
+                "url": dl.url,
+                "file_size": dl.file_size or 0,
+                "error": (dl.error_message or "")[:80],
+            })
+        if category == "downloads":
+            total = (await session.execute(select(func.count(Download.id)))).scalar() or 0
+            return events, total
+
+    if category in ("all", "monitors"):
+        q_limit = limit if category == "monitors" else fetch_n
+        q_offset = offset if category == "monitors" else 0
+        rows = (await session.execute(
+            select(StoryMonitor, User)
+            .outerjoin(User, StoryMonitor.user_id == User.telegram_id)
+            .order_by(desc(StoryMonitor.created_at))
+            .limit(q_limit)
+            .offset(q_offset)
+        )).all()
+        for mon, u in rows:
+            events.append({
+                "kind": "monitor",
+                "id": mon.id,
+                "ts": mon.created_at or get_utc_now(),
+                "user": _u_info(u, mon.user_id),
+                "target": mon.target_username,
+                "is_active": bool(mon.is_active),
+                "story_count": mon.last_story_count or 0,
+                "last_checked": mon.last_checked_at,
+            })
+        if category == "monitors":
+            total = (await session.execute(select(func.count(StoryMonitor.id)))).scalar() or 0
+            return events, total
+
+    if category in ("all", "story_views"):
+        q_limit = limit if category == "story_views" else fetch_n
+        q_offset = offset if category == "story_views" else 0
+        rows = (await session.execute(
+            select(StoryProfileView, User)
+            .outerjoin(User, StoryProfileView.user_id == User.telegram_id)
+            .order_by(desc(StoryProfileView.created_at))
+            .limit(q_limit)
+            .offset(q_offset)
+        )).all()
+        for sv, u in rows:
+            events.append({
+                "kind": "story_view",
+                "id": sv.id,
+                "ts": sv.created_at or get_utc_now(),
+                "user": _u_info(u, sv.user_id),
+                "target": sv.target_username,
+                "view_date": sv.view_date,
+            })
+        if category == "story_views":
+            total = (await session.execute(select(func.count(StoryProfileView.id)))).scalar() or 0
+            return events, total
+
+    if category in ("all", "users"):
+        u_rows = list((await session.execute(
+            select(User).order_by(desc(User.join_date)).limit(fetch_n)
+        )).scalars().all())
+        for u in u_rows:
+            events.append({
+                "kind": "user_join",
+                "id": u.id,
+                "ts": u.join_date or get_utc_now(),
+                "user": _u_info(u, u.telegram_id),
+                "referrer_id": u.referrer_id,
+            })
+        r_rows = list((await session.execute(
+            select(Referral).order_by(desc(Referral.created_at)).limit(fetch_n)
+        )).scalars().all())
+        ref_ids = []
+        for r in r_rows:
+            ref_ids.extend([r.referrer_id, r.invited_id])
+        umap = await _user_map(ref_ids)
+        for r in r_rows:
+            events.append({
+                "kind": "referral",
+                "id": r.id,
+                "ts": r.created_at or get_utc_now(),
+                "user": _u_info(umap.get(r.referrer_id), r.referrer_id),
+                "invited": _u_info(umap.get(r.invited_id), r.invited_id),
+                "reward": r.reward_points,
+            })
+        if category == "users":
+            events.sort(key=lambda e: e["ts"], reverse=True)
+            total = len(events)
+            return events[offset:offset + limit], total
+
+    if category in ("all", "tickets"):
+        t_rows = (await session.execute(
+            select(SupportTicket, User)
+            .outerjoin(User, SupportTicket.user_id == User.telegram_id)
+            .order_by(desc(SupportTicket.created_at))
+            .limit(fetch_n)
+        )).all()
+        for t, u in t_rows:
+            events.append({
+                "kind": "ticket",
+                "id": t.id,
+                "ts": t.created_at or get_utc_now(),
+                "user": _u_info(u, t.user_id),
+                "status": t.status,
+                "text": (t.text or "")[:65],
+            })
+        e_rows = (await session.execute(
+            select(ExemptionRequest, User)
+            .outerjoin(User, ExemptionRequest.user_id == User.telegram_id)
+            .order_by(desc(ExemptionRequest.created_at))
+            .limit(fetch_n)
+        )).all()
+        for ex, u in e_rows:
+            events.append({
+                "kind": "exemption",
+                "id": ex.id,
+                "ts": ex.created_at or get_utc_now(),
+                "user": _u_info(u, ex.user_id),
+                "status": ex.status,
+                "reason": ex.reason,
+            })
+        if category == "tickets":
+            events.sort(key=lambda e: e["ts"], reverse=True)
+            total = len(events)
+            return events[offset:offset + limit], total
+
+    if category in ("all", "admin_logs"):
+        q_limit = limit if category == "admin_logs" else fetch_n
+        q_offset = offset if category == "admin_logs" else 0
+        a_rows = list((await session.execute(
+            select(AdminLog).order_by(desc(AdminLog.created_at)).limit(q_limit).offset(q_offset)
+        )).scalars().all())
+        umap = await _user_map([a.admin_id for a in a_rows])
+        for a in a_rows:
+            events.append({
+                "kind": "admin_log",
+                "id": a.id,
+                "ts": a.created_at or get_utc_now(),
+                "user": _u_info(umap.get(a.admin_id), a.admin_id),
+                "action": a.action,
+                "details": (a.details or "")[:80],
+            })
+        if category == "admin_logs":
+            total = (await session.execute(select(func.count(AdminLog.id)))).scalar() or 0
+            return events, total
+
+    events.sort(key=lambda e: e["ts"], reverse=True)
+    return events[offset:offset + limit], len(events)
+

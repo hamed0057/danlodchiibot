@@ -66,6 +66,82 @@ def _prepare_text(text: str, parse_mode: Optional[str]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# OUTGOING MEDIA BRANDING (Title & Filename)
+# ---------------------------------------------------------------------------
+
+_INVALID_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _resolve_bot_username(bot_username: Optional[str] = None) -> str:
+    if bot_username is None:
+        from bot.config import settings
+        bot_username = settings.BOT_USERNAME
+    clean = (bot_username or "").strip().lstrip("@")
+    if not clean or clean.upper() == "YOUR_BOT_USERNAME":
+        return ""
+    return clean
+
+
+def brand_title(title: Optional[str], bot_username: Optional[str] = None, max_len: int = 128) -> str:
+    """Appends ' - @bot_username' right beside an audio/media title without duplicating."""
+    base = re.sub(r'\s+', ' ', str(title or "")).strip()
+    uname = _resolve_bot_username(bot_username)
+    if not uname:
+        return base[:max_len] if max_len else base
+
+    tag = f"@{uname}"
+    if tag.lower() in base.lower():
+        return base[:max_len] if max_len else base
+
+    if not base:
+        return tag
+
+    suffix = f" - {tag}"
+    if max_len and len(base) + len(suffix) > max_len:
+        keep = max(1, max_len - len(suffix) - 3)
+        base = base[:keep].rstrip() + "..."
+    return f"{base}{suffix}"
+
+
+def brand_filename(filename: Optional[str], bot_username: Optional[str] = None, max_len: int = 120) -> str:
+    """Appends ' - @bot_username' right beside the original filename stem before the extension."""
+    raw = str(filename or "").strip()
+    if not raw:
+        raw = "file"
+    raw = _INVALID_FILENAME_CHARS_RE.sub("_", raw).strip(" .")
+    if not raw:
+        raw = "file"
+
+    uname = _resolve_bot_username(bot_username)
+    if not uname:
+        return raw
+
+    tag = f"@{uname}"
+    # Preserve extension safely (only if reasonable extension length <= 10 chars)
+    if "." in raw and not raw.startswith("."):
+        stem, ext_part = raw.rsplit(".", 1)
+        if 1 <= len(ext_part) <= 10 and " " not in ext_part:
+            ext = f".{ext_part}"
+        else:
+            stem, ext = raw, ""
+    else:
+        stem, ext = raw, ""
+
+    stem = re.sub(r'\s+', ' ', stem).strip(" -_")
+    if tag.lower() in stem.lower():
+        return f"{stem}{ext}"
+
+    suffix = f" - {tag}"
+    if not stem:
+        return f"{tag}{ext}"
+
+    allowed_stem = max(1, max_len - len(suffix) - len(ext))
+    if len(stem) > allowed_stem:
+        stem = stem[:allowed_stem].rstrip(" -_.")
+    return f"{stem}{suffix}{ext}"
+
+
+# ---------------------------------------------------------------------------
 # SAFE CHAT ACTION
 # ---------------------------------------------------------------------------
 

@@ -24,7 +24,7 @@ from bot.queue.job import DownloadJob
 from bot.utils.messages import get_quota_exceeded_message
 from bot.utils.keyboards import get_force_join_keyboard, get_quota_exceeded_keyboard, ikb_btn
 from bot.middlewares.force_join import get_unjoined_channels, get_clean_join_message
-from bot.utils.telegram_helpers import safe_answer, safe_reply, safe_edit, safe_send, safe_md
+from bot.utils.telegram_helpers import safe_answer, safe_reply, safe_edit, safe_send, safe_md, brand_title, brand_filename
 
 logger = logging.getLogger(__name__)
 router = Router(name="download_router")
@@ -823,7 +823,7 @@ async def cb_get_audio(callback: CallbackQuery, bot: Bot):
             await bot.send_audio(
                 chat_id=chat_id,
                 audio=cached.audio_file_id,
-                title="صدای ویدیو",
+                title=brand_title("صدای ویدیو", bot_user),
                 performer=f"دانلودچی | @{bot_user}" if bot_user else "دانلودچی",
                 caption=audio_caption,
                 parse_mode="Markdown"
@@ -860,7 +860,7 @@ async def cb_get_audio(callback: CallbackQuery, bot: Bot):
                 await wait_msg.edit_text("❌ این محتوا ویدیو نیست یا فاقد صدای قابل استخراج است.")
                 return
 
-            mp3_filename = f"@{bot_user} - Audio.mp3" if bot_user else "Instagram_Audio.mp3"
+            mp3_filename = brand_filename(f"{target_shortcode or 'audio'}.mp3", bot_user)
             audio_path = await extract_audio_from_video(video_item.file_path)
             if not audio_path or not audio_path.exists():
                 await wait_msg.edit_text("❌ خطا در استخراج فایل صوتی از ویدیو.")
@@ -875,7 +875,7 @@ async def cb_get_audio(callback: CallbackQuery, bot: Bot):
             sent_msg = await bot.send_audio(
                 chat_id=chat_id,
                 audio=audio_file,
-                title="صدای ویدیو",
+                title=brand_title("صدای ویدیو", bot_user),
                 performer=f"دانلودچی | @{bot_user}" if bot_user else "دانلودچی",
                 caption=audio_caption,
                 parse_mode="Markdown"

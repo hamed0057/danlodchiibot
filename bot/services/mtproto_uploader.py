@@ -20,6 +20,8 @@ from bot.services.archive import (
     should_archive_content,
 )
 
+from bot.utils.telegram_helpers import brand_title, brand_filename
+
 logger = logging.getLogger(__name__)
 
 # Telegram MTProto upload limit for bots (standard Bot API is 50 MB)
@@ -27,11 +29,12 @@ MTPROTO_MAX_BYTES = 2000 * 1024 * 1024  # ~2 GB
 
 try:
     from telethon import TelegramClient
-    from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeVideo
+    from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeFilename, DocumentAttributeVideo
     _TELETHON_AVAILABLE = True
 except ImportError:
     TelegramClient = None  # type: ignore
     DocumentAttributeAudio = None  # type: ignore
+    DocumentAttributeFilename = None  # type: ignore
     DocumentAttributeVideo = None  # type: ignore
     _TELETHON_AVAILABLE = False
 
@@ -41,9 +44,13 @@ def is_telethon_installed() -> bool:
 
 
 def _build_media_attributes(it, send_as_file: bool = False) -> list:
-    """Builds proper Telegram MTProto video/audio attributes so files play inline (not grey docs)."""
-    if not _TELETHON_AVAILABLE or send_as_file:
+    """Builds proper Telegram MTProto video/audio/filename attributes with bot username branding."""
+    if not _TELETHON_AVAILABLE:
         return []
+    raw_name = getattr(it, "file_name", None) or (it.file_path.name if getattr(it, "file_path", None) else "file")
+    fname_attr = DocumentAttributeFilename(file_name=brand_filename(raw_name))
+    if send_as_file:
+        return [fname_attr]
     dur = int(round(float(it.duration))) if getattr(it, "duration", None) else 0
     if it.media_type == "video":
         w = int(it.width) if getattr(it, "width", None) else 0
@@ -54,17 +61,19 @@ def _build_media_attributes(it, send_as_file: bool = False) -> list:
                 w=w,
                 h=h,
                 supports_streaming=True,
-            )
+            ),
+            fname_attr,
         ]
     if it.media_type == "audio":
         return [
             DocumentAttributeAudio(
                 duration=dur,
-                title=(getattr(it, "title", None) or it.file_path.stem)[:64],
+                title=brand_title(getattr(it, "title", None) or it.file_path.stem, max_len=120),
                 performer=(getattr(it, "performer", None) or "دانلودچی")[:64],
-            )
+            ),
+            fname_attr,
         ]
-    return []
+    return [fname_attr]
 
 
 class MTProtoUploader:

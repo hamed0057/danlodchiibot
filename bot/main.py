@@ -38,7 +38,7 @@ from bot.handlers import (
     start, download, history, support, inline, group, story_monitor, settings as user_settings_handler,
     admin_panel, admin_users, admin_groups,
     admin_broadcast, admin_settings, admin_support, admin_exemptions,
-    admin_cookies, admin_backup, admin_downloads, admin_archive
+    admin_cookies, admin_backup, admin_downloads, admin_archive, admin_activity
 )
 
 logging.basicConfig(
@@ -133,6 +133,7 @@ async def main():
     dp.include_router(admin_backup.router)
     dp.include_router(admin_downloads.router)
     dp.include_router(admin_archive.router)
+    dp.include_router(admin_activity.router)
 
     # User Routers
     dp.include_router(start.router)

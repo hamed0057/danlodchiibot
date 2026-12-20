@@ -218,6 +218,10 @@ def get_admin_main_keyboard() -> InlineKeyboardMarkup:
             ikb_btn("📂 آرشیو دانلود", callback_data="admin_downloads")
         ],
         [
+            ikb_btn("👀 استوری‌چک کاربران", callback_data="admin_story_monitors", style="primary"),
+            ikb_btn("🧾 گزارش فعالیت‌ها", callback_data="admin_activity", style="primary")
+        ],
+        [
             ikb_btn("🌐 مدیریت پلتفرم‌ها", callback_data="admin_platforms", style="primary"),
             ikb_btn("🗄 کانال‌های آرشیو", callback_data="admin_archive", style="primary")
         ],

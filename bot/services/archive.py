@@ -15,6 +15,7 @@ from bot.config import BASE_DIR, settings
 from bot.database import crud
 from bot.database.models import ArchivedMedia
 from bot.database.session import get_db_session
+from bot.utils.telegram_helpers import brand_title, brand_filename
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +249,7 @@ async def _upload_items_to_channel(
             group = []
             for idx, it in enumerate(chunk):
                 cap = archive_caption if (start == 0 and idx == 0) else ""
-                f = FSInputFile(it.file_path, filename=it.file_name)
+                f = FSInputFile(it.file_path, filename=brand_filename(it.file_name))
                 if send_as_file:
                     group.append(InputMediaDocument(media=f, caption=cap, parse_mode=None, disable_content_type_detection=True))
                 elif it.media_type == "video":
@@ -273,7 +274,7 @@ async def _upload_items_to_channel(
     if len(items) == 1:
         it = items[0]
         if it.media_type == "audio":
-            audio_f = FSInputFile(it.file_path, filename=it.file_name)
+            audio_f = FSInputFile(it.file_path, filename=brand_filename(it.file_name))
             thumb_f = (
                 FSInputFile(it.thumbnail_path, filename="cover.jpg")
                 if it.thumbnail_path and it.thumbnail_path.exists()
@@ -282,7 +283,7 @@ async def _upload_items_to_channel(
             msg = await bot.send_audio(
                 chat_id=channel_id,
                 audio=audio_f,
-                title=it.title or it.file_path.stem,
+                title=brand_title(it.title or it.file_path.stem),
                 performer=it.performer or "دانلودچی",
                 duration=int(round(float(it.duration))) if it.duration is not None else None,
                 thumbnail=thumb_f,
@@ -299,7 +300,7 @@ async def _upload_items_to_channel(
                 "performer": it.performer,
             })
         elif send_as_file:
-            doc_f = FSInputFile(it.file_path, filename=it.file_name)
+            doc_f = FSInputFile(it.file_path, filename=brand_filename(it.file_name))
             msg = await bot.send_document(
                 chat_id=channel_id,
                 document=doc_f,
@@ -319,7 +320,7 @@ async def _upload_items_to_channel(
                 "file_size": it.file_size,
             })
         elif it.media_type == "video":
-            vid_f = FSInputFile(it.file_path, filename=it.file_name)
+            vid_f = FSInputFile(it.file_path, filename=brand_filename(it.file_name))
             msg = await bot.send_video(
                 chat_id=channel_id,
                 video=vid_f,
@@ -338,7 +339,7 @@ async def _upload_items_to_channel(
                 "file_size": it.file_size,
             })
         else:
-            ph_f = FSInputFile(it.file_path, filename=it.file_name)
+            ph_f = FSInputFile(it.file_path, filename=brand_filename(it.file_name))
             msg = await bot.send_photo(
                 chat_id=channel_id,
                 photo=ph_f,

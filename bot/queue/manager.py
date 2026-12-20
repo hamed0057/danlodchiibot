@@ -22,7 +22,7 @@ from bot.downloader.video_optimizer import compress_video_under_limit, TELEGRAM_
 from bot.services.archive import archive_and_mirror_upload, copy_from_archive_failover, is_auto_compress_enabled
 from bot.services.mtproto_uploader import mtproto_uploader
 from bot.utils.keyboards import ikb_btn
-from bot.utils.telegram_helpers import safe_chat_action, strip_md
+from bot.utils.telegram_helpers import safe_chat_action, strip_md, brand_title, brand_filename
 
 logger = logging.getLogger(__name__)
 
@@ -598,7 +598,7 @@ class DownloadQueueManager:
                     await self.bot.send_audio(
                         chat_id=job.chat_id,
                         audio=f_id,
-                        title=it.get('title') or "Music Audio",
+                        title=brand_title(it.get('title') or "Music Audio"),
                         performer=it.get('performer') or _audio_performer(),
                         caption=caption,
                         reply_markup=kb,
@@ -614,7 +614,7 @@ class DownloadQueueManager:
                     await self.bot.send_audio(
                         chat_id=job.chat_id,
                         audio=audio_f_id,
-                        title="Instagram Audio",
+                        title=brand_title("صدای ویدیو"),
                         performer=_audio_performer(),
                         caption=caption,
                         parse_mode=None
@@ -675,7 +675,7 @@ class DownloadQueueManager:
                     await self.bot.send_audio(
                         chat_id=job.chat_id,
                         audio=audio_f_id,
-                        title="Instagram Audio",
+                        title=brand_title("Instagram Audio"),
                         performer=_audio_performer(),
                         parse_mode=None
                     )
@@ -705,7 +705,7 @@ class DownloadQueueManager:
                 media_group = []
                 for idx, it in enumerate(chunk):
                     cap = caption if (chunk_start == 0 and idx == 0) else ""
-                    f = FSInputFile(it.file_path, filename=it.file_name)
+                    f = FSInputFile(it.file_path, filename=brand_filename(it.file_name))
                     if send_as_file:
                         media_group.append(InputMediaDocument(media=f, caption=cap, parse_mode=None, disable_content_type_detection=True))
                     elif it.media_type == 'video':
@@ -745,7 +745,7 @@ class DownloadQueueManager:
 
         # Standalone Audio item (e.g. Spotify track)
         if it.media_type == 'audio':
-            audio_file = FSInputFile(it.file_path, filename=it.file_name)
+            audio_file = FSInputFile(it.file_path, filename=brand_filename(it.file_name))
             thumb_file = (
                 FSInputFile(it.thumbnail_path, filename="cover.jpg")
                 if it.thumbnail_path and it.thumbnail_path.exists()
@@ -755,7 +755,7 @@ class DownloadQueueManager:
             msg = await self.bot.send_audio(
                 chat_id=job.chat_id,
                 audio=audio_file,
-                title=it.title or it.file_path.stem,
+                title=brand_title(it.title or it.file_path.stem),
                 performer=it.performer or _audio_performer(),
                 duration=int(round(float(it.duration))) if it.duration is not None else None,
                 thumbnail=thumb_file,
@@ -780,23 +780,24 @@ class DownloadQueueManager:
             audio_path = await get_audio()
             if not audio_path or not audio_path.exists():
                 raise RuntimeError("استخراج صدا ممکن نشد.")
-            audio_file = FSInputFile(audio_path, filename=f"{it.file_path.stem}.mp3")
+            audio_name = brand_filename(f"{it.file_path.stem}.mp3")
+            audio_file = FSInputFile(audio_path, filename=audio_name)
             msg = await self.bot.send_audio(
                 chat_id=job.chat_id,
                 audio=audio_file,
-                title="صدای ویدیو",
+                title=brand_title("صدای ویدیو"),
                 performer=_audio_performer(),
                 caption=caption,
                 parse_mode=None
             )
             media_records.append({'type': 'audio', 'file_id': msg.audio.file_id,
-                                   'file_name': f"{it.file_path.stem}.mp3",
+                                   'file_name': audio_name,
                                    'file_size': audio_path.stat().st_size})
             return media_records
 
         # Send as Document (Quality 100% original, uncompressed)
         if send_as_file:
-            doc_file = FSInputFile(it.file_path, filename=it.file_name)
+            doc_file = FSInputFile(it.file_path, filename=brand_filename(it.file_name))
             kb = self._build_media_keyboard(job, has_audio=(it.media_type == 'video'), has_caption=has_caption, is_file=True, target_shortcode=job.shortcode)
             msg = await self.bot.send_document(
                 chat_id=job.chat_id,
@@ -819,7 +820,7 @@ class DownloadQueueManager:
 
         # Video or Both
         if it.media_type == 'video':
-            video_file = FSInputFile(it.file_path, filename=it.file_name)
+            video_file = FSInputFile(it.file_path, filename=brand_filename(it.file_name))
             kb = self._build_media_keyboard(job, has_audio=True, has_caption=has_caption, is_file=False, target_shortcode=job.shortcode)
             msg = await self.bot.send_video(
                 chat_id=job.chat_id,
@@ -843,18 +844,19 @@ class DownloadQueueManager:
                 try:
                     audio_path = await get_audio()
                     if audio_path and audio_path.exists():
-                        audio_file = FSInputFile(audio_path, filename=f"{it.file_path.stem}.mp3")
+                        audio_name = brand_filename(f"{it.file_path.stem}.mp3")
+                        audio_file = FSInputFile(audio_path, filename=audio_name)
                         audio_msg = await self.bot.send_audio(
                             chat_id=job.chat_id,
                             audio=audio_file,
-                            title="Instagram Audio",
+                            title=brand_title("Instagram Audio"),
                             performer=_audio_performer(),
                             parse_mode=None
                         )
                         media_records.append({
                             'type': 'audio',
                             'file_id': audio_msg.audio.file_id,
-                            'file_name': f"{it.file_path.stem}.mp3",
+                            'file_name': audio_name,
                             'file_size': audio_path.stat().st_size
                         })
                 except Exception as e:
@@ -864,7 +866,7 @@ class DownloadQueueManager:
 
         else:
             # Photo
-            photo_file = FSInputFile(it.file_path, filename=it.file_name)
+            photo_file = FSInputFile(it.file_path, filename=brand_filename(it.file_name))
             kb = self._build_media_keyboard(job, has_audio=False, has_caption=has_caption, is_file=False, target_shortcode=job.shortcode)
 
             msg = await self.bot.send_photo(

@@ -250,6 +250,9 @@ async def cb_admin_story_settings(callback: CallbackQuery):
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
+            InlineKeyboardButton(text="👀 مشاهده پیج‌ها و کاربران مانیتور شده", callback_data="admin_story_monitors")
+        ],
+        [
             InlineKeyboardButton(text="✏️ سهمیه مشاهده استوری", callback_data="set_story_quota"),
             InlineKeyboardButton(text="✏️ سقف پیج‌های روزانه", callback_data="set_max_story_profiles")
         ],

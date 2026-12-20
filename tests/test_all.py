@@ -898,7 +898,7 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
-        from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeVideo
+        from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeFilename, DocumentAttributeVideo
         from bot.services.mtproto_uploader import (
             MTProtoUploader,
             is_telethon_installed,
@@ -922,11 +922,14 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
             performer=None,
         )
         v_attrs = _build_media_attributes(vid_item, send_as_file=False)
-        self.assertEqual(len(v_attrs), 1)
+        self.assertEqual(len(v_attrs), 2)
         self.assertIsInstance(v_attrs[0], DocumentAttributeVideo)
         self.assertTrue(v_attrs[0].supports_streaming)
         self.assertEqual((v_attrs[0].duration, v_attrs[0].w, v_attrs[0].h), (125, 1080, 1920))
-        self.assertEqual(_build_media_attributes(vid_item, send_as_file=True), [])
+        self.assertIsInstance(v_attrs[1], DocumentAttributeFilename)
+        doc_attrs = _build_media_attributes(vid_item, send_as_file=True)
+        self.assertEqual(len(doc_attrs), 1)
+        self.assertIsInstance(doc_attrs[0], DocumentAttributeFilename)
 
         aud_item = SimpleNamespace(
             media_type="audio",
@@ -936,11 +939,12 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
             performer="Test Artist",
         )
         a_attrs = _build_media_attributes(aud_item, send_as_file=False)
-        self.assertEqual(len(a_attrs), 1)
+        self.assertEqual(len(a_attrs), 2)
         self.assertIsInstance(a_attrs[0], DocumentAttributeAudio)
         self.assertEqual(a_attrs[0].duration, 210)
-        self.assertEqual(a_attrs[0].title, "Test Song")
+        self.assertTrue(a_attrs[0].title.startswith("Test Song"))
         self.assertEqual(a_attrs[0].performer, "Test Artist")
+        self.assertIsInstance(a_attrs[1], DocumentAttributeFilename)
 
         # 3. Readiness checks & graceful fallback when API_ID / API_HASH are missing
         uploader = MTProtoUploader()
@@ -983,6 +987,99 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
             audio_file_id=None,
         )
         self.assertFalse(await qm._send_cached_media(fake_job, fake_archived))
+
+    async def test_17_branding_and_admin_activity(self):
+        """Test dynamic bot username branding on titles/filenames and admin monitors + activity feed."""
+        import random
+        from pathlib import Path
+        from types import SimpleNamespace
+        from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeFilename
+        from bot.utils.telegram_helpers import brand_title, brand_filename
+        from bot.services.mtproto_uploader import _build_media_attributes
+        from bot.utils.keyboards import get_admin_main_keyboard
+
+        orig_uname = settings.BOT_USERNAME
+        try:
+            settings.BOT_USERNAME = "testbot_dl"
+
+            # 1. Title branding (matches user screenshot: "Sedaye To - @bot") + no double-branding
+            self.assertEqual(brand_title("Sedaye To"), "Sedaye To - @testbot_dl")
+            self.assertEqual(brand_title("Sedaye To - @testbot_dl"), "Sedaye To - @testbot_dl")
+            long_t = brand_title("A" * 160, max_len=64)
+            self.assertLessEqual(len(long_t), 64)
+            self.assertTrue(long_t.endswith(" - @testbot_dl"))
+
+            # 2. Filename branding keeps extension & strips invalid chars + no double-branding
+            self.assertEqual(brand_filename("Sedaye To.mp3"), "Sedaye To - @testbot_dl.mp3")
+            self.assertEqual(brand_filename("clip:hd?.mp4"), "clip_hd - @testbot_dl.mp4")
+            self.assertEqual(brand_filename("Sedaye To - @testbot_dl.mp3"), "Sedaye To - @testbot_dl.mp3")
+
+            # 3. MTProto attributes include branded title & DocumentAttributeFilename
+            aud = SimpleNamespace(
+                media_type="audio",
+                duration=219,
+                file_path=Path("Sedaye To.mp3"),
+                file_name="Sedaye To.mp3",
+                title="Sedaye To",
+                performer="Sattar",
+            )
+            attrs = _build_media_attributes(aud, send_as_file=False)
+            self.assertTrue(any(isinstance(a, DocumentAttributeAudio) and a.title == "Sedaye To - @testbot_dl" for a in attrs))
+            self.assertTrue(any(isinstance(a, DocumentAttributeFilename) and a.file_name == "Sedaye To - @testbot_dl.mp3" for a in attrs))
+        finally:
+            settings.BOT_USERNAME = orig_uname
+
+        # 4. Admin main keyboard exposes Story Monitors & Activity Center buttons
+        kb = get_admin_main_keyboard()
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row if b.callback_data]
+        self.assertIn("admin_story_monitors", cbs)
+        self.assertIn("admin_activity", cbs)
+
+        # 5. Admin Story Monitors (list, grouped by page, search, remove) + Unified Activity Feed
+        u1 = random.randint(10000000, 99999999)
+        u2 = random.randint(10000000, 99999999)
+        target_page = f"mon_test_{random.randint(1000, 9999)}"
+        async with get_db_session() as session:
+            await crud.get_or_create_user(session, u1, username="alice_mon", first_name="Alice")
+            await crud.get_or_create_user(session, u2, username="bob_mon", first_name="Bob")
+            m1 = await crud.add_story_monitor(session, u1, target_page, initial_story_ids=["111", "222"])
+            await crud.add_story_monitor(session, u2, target_page, initial_story_ids=["111"])
+            await crud.record_story_profile_view(session, u1, target_page, "2026-12-20")
+            await crud.log_admin_action(session, u1, "test_activity_action", "ok")
+
+            rows, total = await crud.get_story_monitors_admin(session, active_only=True, query=target_page)
+            self.assertEqual(total, 2)
+            usernames = {u.username for _, u in rows if u}
+            self.assertEqual(usernames, {"alice_mon", "bob_mon"})
+
+            groups, gtotal = await crud.get_story_monitors_grouped_by_page(session, limit=50)
+            matched = [g for g in groups if g["target_username"] == target_page]
+            self.assertEqual(len(matched), 1)
+            self.assertEqual(matched[0]["count"], 2)
+
+            removed = await crud.admin_remove_story_monitor_by_id(session, m1.id)
+            self.assertIsNotNone(removed)
+            self.assertEqual(removed[0], target_page)
+
+            # Confirm active filter now shows 1, all shows 2
+            _, act_cnt = await crud.get_story_monitors_admin(session, active_only=True, query=target_page)
+            _, all_cnt = await crud.get_story_monitors_admin(session, active_only=False, query=target_page)
+            self.assertEqual(act_cnt, 1)
+            self.assertEqual(all_cnt, 2)
+
+            # Unified activity feed & counts across all tables
+            counts = await crud.get_activity_summary_counts(session)
+            self.assertGreaterEqual(counts["monitors_total"], 2)
+            self.assertGreaterEqual(counts["story_views"], 1)
+            self.assertGreaterEqual(counts["admin_logs"], 1)
+
+            all_events, ev_total = await crud.get_unified_activity_feed(session, category="all", limit=20)
+            self.assertGreaterEqual(ev_total, 3)
+            kinds = {e["kind"] for e in all_events}
+            self.assertTrue("monitor" in kinds or "story_view" in kinds or "admin_log" in kinds)
+
+            mon_events, _ = await crud.get_unified_activity_feed(session, category="monitors", limit=10)
+            self.assertTrue(any(e["target"] == target_page for e in mon_events))
 
 
 if __name__ == "__main__":
