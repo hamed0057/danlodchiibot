@@ -6,7 +6,6 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery, Message, InlineKeyboardMarkup,
     ReplyKeyboardMarkup, KeyboardButton, KeyboardButtonRequestChat,
-    ChatAdministratorRights,
 )
 
 from bot.config import settings
@@ -18,9 +17,11 @@ from bot.services.archive import (
     toggle_archive_setting, verify_channel_access,
     get_telegram_api_config, save_telegram_api_setting,
     mask_secret, test_local_bot_api_url,
+    is_auto_compress_enabled, toggle_auto_compress,
+    _clean_chat_id_text,
 )
 from bot.utils.keyboards import get_admin_reply_keyboard, ikb_btn
-from bot.utils.telegram_helpers import safe_answer, safe_edit
+from bot.utils.telegram_helpers import safe_answer, safe_edit, safe_md
 
 logger = logging.getLogger(__name__)
 router = Router(name="admin_archive_router")
@@ -46,21 +47,9 @@ router.callback_query.filter(_is_admin_filter)
 
 
 def _channel_picker_keyboard(slot: str) -> ReplyKeyboardMarkup:
+    """Optional Telegram channel picker with NO overly strict rights flags so channels are never hidden."""
     req_id = REQ_PRIMARY_ID if slot == "primary" else REQ_BACKUP_ID
-    label = "📢 انتخاب کانال اصلی از لیست تلگرام" if slot == "primary" else "🛡 انتخاب کانال پشتیبانی از لیست تلگرام"
-    admin_rights = ChatAdministratorRights(
-        is_anonymous=False,
-        can_manage_chat=True,
-        can_delete_messages=False,
-        can_manage_video_chats=False,
-        can_restrict_members=False,
-        can_promote_members=False,
-        can_change_info=False,
-        can_invite_users=False,
-        can_post_messages=True,
-        can_edit_messages=False,
-        can_pin_messages=False,
-    )
+    label = "📢 انتخاب کانال اصلی (اختیاری)" if slot == "primary" else "🛡 انتخاب کانال پشتیبانی (اختیاری)"
     return ReplyKeyboardMarkup(
         keyboard=[
             [
@@ -69,8 +58,6 @@ def _channel_picker_keyboard(slot: str) -> ReplyKeyboardMarkup:
                     request_chat=KeyboardButtonRequestChat(
                         request_id=req_id,
                         chat_is_channel=True,
-                        user_administrator_rights=admin_rights,
-                        bot_administrator_rights=admin_rights,
                         request_title=True,
                     )
                 )
@@ -84,22 +71,28 @@ def _channel_picker_keyboard(slot: str) -> ReplyKeyboardMarkup:
 
 async def _render_archive_panel() -> tuple[str, InlineKeyboardMarkup]:
     cfg = await get_archive_config()
+    auto_comp = await is_auto_compress_enabled()
     async with get_db_session() as session:
         stats = await crud.get_archive_stats(session)
 
     size_mb = stats["total_bytes"] / (1024 * 1024)
     size_str = f"{size_mb:.1f} MB" if size_mb < 1024 else f"{size_mb / 1024:.2f} GB"
 
-    p_line = f"🟢 **{cfg['primary_title'] or 'کانال اصلی'}** (`{cfg['primary_id']}`)" if cfg["primary_id"] else "⚪ تنظیم نشده"
-    b_line = f"🟢 **{cfg['backup_title'] or 'کانال پشتیبانی'}** (`{cfg['backup_id']}`)" if cfg["backup_id"] else "⚪ تنظیم نشده"
-    api_line = "🟢 فعال (سقف آپلود تا ۲ گیگابایت)" if settings.LOCAL_BOT_API_URL else "🟡 استاندارد (فشرده‌سازی خودکار بالای ۵۰MB)"
+    p_line = f"🟢 **{safe_md(cfg['primary_title'] or 'کانال اصلی')}** (`{cfg['primary_id']}`)" if cfg["primary_id"] else "⚪ تنظیم نشده"
+    b_line = f"🟢 **{safe_md(cfg['backup_title'] or 'کانال پشتیبانی')}** (`{cfg['backup_id']}`)" if cfg["backup_id"] else "⚪ تنظیم نشده"
+    if settings.LOCAL_BOT_API_URL:
+        api_line = "🟢 Local Bot API فعال (تا ۲ گیگ)"
+    elif auto_comp:
+        api_line = "🟡 استاندارد (فشرده‌سازی خودکار بالای ۵۰MB روشن)"
+    else:
+        api_line = "⚪ استاندارد (فشرده‌سازی خودکار خاموش)"
 
     text = (
         "🗄 **مدیریت کانال‌های آرشیو دائمی**\n\n"
         f"1️⃣ **کانال اصلی (Primary):**\n└ {p_line}\n\n"
         f"2️⃣ **کانال پشتیبانی (Backup):**\n└ {b_line}\n\n"
         f"📦 **محتوای آرشیوشده:** **{stats['count']} فایل** ({size_str})\n"
-        f"🚀 **وضعیت سقف ۵۰ مگ:** {api_line}\n\n"
+        f"🚀 **محدودیت حجم:** {api_line}\n\n"
         f"• **آرشیو خودکار:** {'🟢 روشن' if cfg['enabled'] else '🔴 خاموش'}\n"
         f"• **ذخیره استوری و هایلایت:** {'🟢 روشن' if cfg['include_stories'] else '🔴 خاموش (پیشنهادی)'}\n\n"
         "💡 *فایل‌ها فقط یک‌بار آپلود می‌شوند؛ کانال پشتیبانی بدون مصرف ترافیک اضافه کپی می‌شود!*"
@@ -108,30 +101,27 @@ async def _render_archive_panel() -> tuple[str, InlineKeyboardMarkup]:
     rows = [
         [
             ikb_btn(
-                text="✏️ تغییر کانال اصلی" if cfg["primary_id"] else "➕ انتخاب کانال اصلی",
+                text="✏️ تغییر کانال اصلی" if cfg["primary_id"] else "➕ ثبت کانال اصلی",
                 callback_data="arch_pick:primary",
                 style="primary",
             ),
             ikb_btn(
-                text="✏️ تغییر کانال پشتیبانی" if cfg["backup_id"] else "➕ انتخاب کانال پشتیبانی",
+                text="✏️ تغییر پشتیبانی" if cfg["backup_id"] else "➕ ثبت پشتیبانی",
                 callback_data="arch_pick:backup",
                 style="primary",
             ),
         ],
     ]
-    rm_row = []
     if cfg["primary_id"]:
-        rm_row.append(ikb_btn("🧪 تست اصلی", callback_data="arch_test:primary"))
-        rm_row.append(ikb_btn("🗑 حذف اصلی", callback_data="arch_clear:primary", style="danger"))
-    if rm_row:
-        rows.append(rm_row)
-
-    rm_row2 = []
+        rows.append([
+            ikb_btn("🧪 تست اصلی", callback_data="arch_test:primary"),
+            ikb_btn("🗑 حذف اصلی", callback_data="arch_clear:primary", style="danger"),
+        ])
     if cfg["backup_id"]:
-        rm_row2.append(ikb_btn("🧪 تست پشتیبانی", callback_data="arch_test:backup"))
-        rm_row2.append(ikb_btn("🗑 حذف پشتیبانی", callback_data="arch_clear:backup", style="danger"))
-    if rm_row2:
-        rows.append(rm_row2)
+        rows.append([
+            ikb_btn("🧪 تست پشتیبانی", callback_data="arch_test:backup"),
+            ikb_btn("🗑 حذف پشتیبانی", callback_data="arch_clear:backup", style="danger"),
+        ])
 
     rows.extend([
         [
@@ -148,7 +138,7 @@ async def _render_archive_panel() -> tuple[str, InlineKeyboardMarkup]:
             )
         ],
         [
-            ikb_btn("🚀 تنظیم API و سقف ۲ گیگ", callback_data="arch_2gb_info", style="primary"),
+            ikb_btn("🚀 API و سقف ۲ گیگ", callback_data="arch_2gb_info", style="primary"),
             ikb_btn("🔙 منوی ادمین", callback_data="admin_menu"),
         ],
     ])
@@ -196,7 +186,9 @@ async def cb_arch_test(callback: CallbackQuery, bot: Bot):
     if not chat_id:
         await callback.answer("این کانال هنوز تنظیم نشده.", show_alert=True)
         return
-    ok, title, msg = await verify_channel_access(bot, chat_id)
+    ok, title, msg, resolved_id = await verify_channel_access(bot, chat_id)
+    if ok and resolved_id and resolved_id != chat_id:
+        await set_archive_channel(slot, resolved_id, title)
     await callback.answer(f"{'✅' if ok else '❌'} {title}: {msg}"[:190], show_alert=True)
 
 
@@ -204,20 +196,27 @@ async def _render_api_2gb_panel() -> tuple[str, InlineKeyboardMarkup]:
     cfg = await get_telegram_api_config()
     api_id_str = f"🟢 `{cfg['api_id']}`" if cfg["api_id"] else "⚪ تنظیم نشده"
     api_hash_str = f"🟢 `{mask_secret(cfg['api_hash'])}`" if cfg["api_hash"] else "⚪ تنظیم نشده"
-    local_url_str = f"🟢 `{cfg['local_api_url']}`" if cfg["local_api_url"] else "🟡 خاموش (فشرده‌سازی خودکار بالای ۵۰MB فعال است)"
+    local_url_str = f"🟢 `{cfg['local_api_url']}`" if cfg["local_api_url"] else "⚪ خاموش"
+    comp_str = "🟢 روشن (بهینه‌سازی خودکار بالای ۵۰MB)" if cfg["auto_compress"] else "🔴 خاموش (ارسال مستقیم بدون فشرده‌سازی)"
 
     text = (
-        "🚀 **تنظیمات API تلگرام و سقف ۲ گیگابایت**\n\n"
+        "🚀 **تنظیمات حجم، API و سقف ۲ گیگابایت**\n\n"
+        f"• **فشرده‌سازی خودکار (>50MB):** {comp_str}\n"
         f"• **API_ID:** {api_id_str}\n"
         f"• **API_HASH:** {api_hash_str}\n"
         f"• **Local Bot API URL:** {local_url_str}\n\n"
-        "💡 *مقادیر `API_ID` و `API_HASH` رایگان از `https://my.telegram.org` دریافت می‌شوند و پس از ثبت همینجا، "
-        "خودکار در دیتابیس و فایل `.env` ذخیره می‌شوند (پیام حاوی `API_HASH` هم بلافاصله برای امنیت پاک می‌شود).*\n\n"
-        "📌 *برای فعال‌سازی کامل سقف ۲ گیگابایت، پس از ثبت `API_ID` و `API_HASH` سرویس `local-api` را اجرا و آدرس آن را وارد و ری‌استارت کنید:*\n"
-        "`docker compose --profile local-api up -d --build`"
+        "💡 *برای خاموش/روشن کردن فشرده‌سازی کافیست دکمه سبز/قرمز پایین را بزنید.*\n"
+        "📌 *برای راهنمای راه‌اندازی Local Bot API (سقف ۲ گیگ) دکمه «راهنمای نصب Local API» را بزنید.*"
     )
 
     rows = [
+        [
+            ikb_btn(
+                f"فشرده‌سازی خودکار (>50MB): {'🟢 روشن' if cfg['auto_compress'] else '🔴 خاموش'}",
+                callback_data="api_toggle_compress",
+                style="success" if cfg["auto_compress"] else "danger",
+            ),
+        ],
         [
             ikb_btn("✏️ تغییر API_ID" if cfg["api_id"] else "➕ ثبت API_ID", callback_data="api_set:id", style="primary"),
             ikb_btn("✏️ تغییر API_HASH" if cfg["api_hash"] else "➕ ثبت API_HASH", callback_data="api_set:hash", style="primary"),
@@ -226,16 +225,14 @@ async def _render_api_2gb_panel() -> tuple[str, InlineKeyboardMarkup]:
             ikb_btn(
                 "✏️ تغییر Local API URL" if cfg["local_api_url"] else "➕ ثبت Local API URL",
                 callback_data="api_set:url",
-                style="success" if cfg["local_api_url"] else None,
             ),
         ],
     ]
-    util_row = []
     if cfg["local_api_url"]:
-        util_row.append(ikb_btn("🧪 تست اتصال", callback_data="api_test_local"))
-        util_row.append(ikb_btn("🗑 حذف URL", callback_data="api_clear:url", style="danger"))
-    if util_row:
-        rows.append(util_row)
+        rows.append([
+            ikb_btn("🧪 تست اتصال", callback_data="api_test_local"),
+            ikb_btn("🗑 حذف URL", callback_data="api_clear:url", style="danger"),
+        ])
 
     if cfg["api_id"] or cfg["api_hash"]:
         rows.append([
@@ -243,7 +240,8 @@ async def _render_api_2gb_panel() -> tuple[str, InlineKeyboardMarkup]:
         ])
 
     rows.append([
-        ikb_btn("🔙 بازگشت به کانال‌های آرشیو", callback_data="admin_archive"),
+        ikb_btn("📖 راهنمای نصب Local API", callback_data="api_local_guide", style="primary"),
+        ikb_btn("🔙 بازگشت", callback_data="admin_archive"),
     ])
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -252,6 +250,41 @@ async def _render_api_2gb_panel() -> tuple[str, InlineKeyboardMarkup]:
 async def cb_arch_2gb_info(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     text, kb = await _render_api_2gb_panel()
+    await safe_edit(callback.message, text, reply_markup=kb)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "api_toggle_compress")
+async def cb_api_toggle_compress(callback: CallbackQuery):
+    new_val = await toggle_auto_compress()
+    await callback.answer(
+        f"فشرده‌سازی خودکار بالای ۵۰ مگ {'روشن ✅' if new_val else 'خاموش ⛔'} شد.",
+        show_alert=True,
+    )
+    text, kb = await _render_api_2gb_panel()
+    await safe_edit(callback.message, text, reply_markup=kb)
+
+
+@router.callback_query(F.data == "api_local_guide")
+async def cb_api_local_guide(callback: CallbackQuery):
+    text = (
+        "📖 **راهنمای ساده فعال‌سازی `LOCAL_BOT_API_URL` (سقف ۲ گیگ)**\n\n"
+        "**گام ۱:** از سایت `https://my.telegram.org` مقادیر `API_ID` و `API_HASH` را بگیرید و همینجا در ربات ثبت کنید.\n\n"
+        "**گام ۲ (سرور اوبونتو با Docker — ساده‌ترین):**\n"
+        "داخل پوشه ربات دستور زیر را بزنید:\n"
+        "`docker compose --profile local-api up -d --build`\n"
+        "سپس در ربات `LOCAL_BOT_API_URL` را این مقدار بگذارید:\n"
+        "`http://telegram-bot-api:8081`\n\n"
+        "**گام ۲ جایگزین (اگر ربات بیرون داکر است):**\n"
+        "سرور `telegram-bot-api` را روی پورت `8081` اجرا کنید:\n"
+        "`docker run -d --name tg-api -p 127.0.0.1:8081:8081 -e TELEGRAM_API_ID=ID -e TELEGRAM_API_HASH=HASH -e TELEGRAM_LOCAL=1 aiogram/telegram-bot-api:latest`\n"
+        "و در ربات آدرس زیر را ثبت کنید:\n"
+        "`http://127.0.0.1:8081`\n\n"
+        "**گام ۳:** دکمه **«🧪 تست اتصال»** را بزنید و ربات را یک‌بار **ری‌استارت** کنید!"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        ikb_btn("🔙 بازگشت", callback_data="arch_2gb_info", style="primary")
+    ]])
     await safe_edit(callback.message, text, reply_markup=kb)
     await callback.answer()
 
@@ -285,8 +318,9 @@ async def cb_api_set_prompt(callback: CallbackQuery, state: FSMContext):
             callback.message,
             "🌐 **ثبت `LOCAL_BOT_API_URL`**\n\n"
             "آدرس سرور Local Bot API را ارسال کنید:\n"
-            "• داکر: `http://telegram-bot-api:8081`\n"
-            "• لوکال سرور: `http://127.0.0.1:8081`",
+            "• اگر ربات و Local API هر دو در Docker Compose هستند: `http://telegram-bot-api:8081`\n"
+            "• اگر Local API روی همین سرور اجرا شده: `http://127.0.0.1:8081`\n\n"
+            "💡 *هنوز راه‌اندازیش نکرده‌اید؟ در صفحه قبل روی «راهنمای نصب Local API» بزنید.*",
             reply_markup=kb,
         )
     await callback.answer()
@@ -318,7 +352,7 @@ async def cb_api_test_local(callback: CallbackQuery):
 
 @router.message(ArchiveChannelState.waiting_api_id, F.text)
 async def handle_api_id_input(message: Message, state: FSMContext):
-    val = (message.text or "").strip()
+    val = _clean_chat_id_text(message.text or "")
     if val == "/cancel":
         await state.clear()
         text, kb = await _render_api_2gb_panel()
@@ -339,7 +373,7 @@ async def handle_api_id_input(message: Message, state: FSMContext):
 
 @router.message(ArchiveChannelState.waiting_api_hash, F.text)
 async def handle_api_hash_input(message: Message, state: FSMContext):
-    val = (message.text or "").strip().lower()
+    val = _clean_chat_id_text(message.text or "").lower()
     if val == "/cancel":
         await state.clear()
         text, kb = await _render_api_2gb_panel()
@@ -350,7 +384,6 @@ async def handle_api_hash_input(message: Message, state: FSMContext):
         return
     await save_telegram_api_setting("TELEGRAM_API_HASH", val)
     await state.clear()
-    # Immediately remove sensitive hash message from Telegram chat history!
     try:
         await message.delete()
     except Exception:
@@ -375,9 +408,9 @@ async def handle_local_api_url_input(message: Message, state: FSMContext):
     await save_telegram_api_setting("LOCAL_BOT_API_URL", val)
     await state.clear()
     note = (
-        f"✅ **آدرس ذخیره شد و اتصال برقرار است!**\n_{test_msg}_\n🔄 برای فعال‌سازی روی ربات، یک‌بار ربات را **ری‌استارت** کنید."
+        f"✅ **آدرس ذخیره شد و اتصال برقرار است!**\n_{safe_md(test_msg)}_\n🔄 برای فعال‌سازی روی ربات، یک‌بار ربات را **ری‌استارت** کنید."
         if ok else
-        f"⚠️ **آدرس ذخیره شد، اما فعلاً در دسترس نیست:**\n_{test_msg}_\n💡 پس از راه‌اندازی سرور Local Bot API، دکمه **تست اتصال** را بزنید و ربات را ری‌استارت کنید."
+        f"⚠️ **آدرس ذخیره شد، اما فعلاً در دسترس نیست:**\n_{safe_md(test_msg)}_\n💡 پس از راه‌اندازی سرور Local Bot API، دکمه **تست اتصال** را بزنید و ربات را ری‌استارت کنید."
     )
     text, kb = await _render_api_2gb_panel()
     await safe_answer(message, f"{note}\n\n{text}", reply_markup=kb)
@@ -393,12 +426,10 @@ async def cb_arch_pick(callback: CallbackQuery, state: FSMContext):
     slot_label = "کانال اصلی (Primary)" if slot == "primary" else "کانال پشتیبانی (Backup)"
     await safe_answer(
         callback.message,
-        f"📡 **انتخاب {slot_label}**\n\n"
-        "کافیست یکی از ۳ روش ساده زیر را انجام دهید:\n"
-        "1️⃣ دکمه **انتخاب کانال از لیست تلگرام** در کیبورد پایین را بزنید *(ساده‌ترین)*\n"
-        "2️⃣ یک پیام از کانال خصوصی مورد نظر را همینجا **فوروارد** کنید\n"
-        "3️⃣ آیدی عددی (`-100...`) یا `@username` کانال را ارسال کنید\n\n"
-        "⚠️ مطمئن شوید ربات در آن کانال **ادمین با دسترسی ارسال پیام** است (و کانال **خصوصی** باشد).",
+        f"📡 **ثبت {slot_label}**\n\n"
+        "فقط **آیدی عددی کانال** (مثال: `-1001234567890` یا حتی بدون `-100`) را همینجا بفرستید!\n"
+        "*(یا یک پیام از کانال را فوروارد کنید / `@username` بفرستید / از دکمه پایین استفاده کنید.)*\n\n"
+        "برای انصراف `/cancel` بزنید.",
         reply_markup=_channel_picker_keyboard(slot),
     )
     await callback.answer()
@@ -406,6 +437,8 @@ async def cb_arch_pick(callback: CallbackQuery, state: FSMContext):
 
 @router.message(ArchiveChannelState.waiting_primary, F.text == "❌ انصراف از انتخاب کانال")
 @router.message(ArchiveChannelState.waiting_backup, F.text == "❌ انصراف از انتخاب کانال")
+@router.message(ArchiveChannelState.waiting_primary, F.text == "/cancel")
+@router.message(ArchiveChannelState.waiting_backup, F.text == "/cancel")
 async def cancel_archive_pick(message: Message, state: FSMContext):
     await state.clear()
     await safe_answer(message, "✅ انتخاب کانال لغو شد.", reply_markup=get_admin_reply_keyboard())
@@ -420,52 +453,62 @@ async def handle_archive_channel_input(message: Message, state: FSMContext, bot:
     slot = "primary" if curr == ArchiveChannelState.waiting_primary.state else "backup"
     slot_label = "کانال اصلی" if slot == "primary" else "کانال پشتیبانی"
 
-    chat_id = None
+    raw_target = None
     # Method 1: Native Telegram Chat Picker button (chat_shared)
     if message.chat_shared:
-        chat_id = message.chat_shared.chat_id
+        raw_target = message.chat_shared.chat_id
     # Method 2: Forwarded message from the private channel
     elif message.forward_origin and getattr(message.forward_origin, "chat", None):
-        chat_id = message.forward_origin.chat.id
+        raw_target = message.forward_origin.chat.id
     elif getattr(message, "forward_from_chat", None):
-        chat_id = message.forward_from_chat.id
-    # Method 3: Numeric chat ID (-100...) or @username
+        raw_target = message.forward_from_chat.id
+    # Method 3: Numeric chat ID (with or without -100, strips hidden bidi/spaces!) or @username
     elif message.text:
-        raw = message.text.strip()
-        if raw.lstrip("-").isdigit():
-            chat_id = int(raw)
-        elif raw.startswith("@") and len(raw) >= 4:
+        cleaned = _clean_chat_id_text(message.text)
+        if re.fullmatch(r"-?\d{5,20}", cleaned):
+            raw_target = cleaned
+        elif cleaned.startswith("@") and len(cleaned) >= 4:
             try:
-                ch = await bot.get_chat(raw)
-                chat_id = ch.id
-            except Exception:
-                chat_id = None
+                ch = await bot.get_chat(cleaned)
+                raw_target = ch.id
+            except Exception as e:
+                await safe_answer(
+                    message,
+                    f"⚠️ کانال `{safe_md(cleaned)}` یافت نشد ({safe_md(str(e)[:80])}).\n"
+                    "لطفاً آیدی عددی (`-100...`) بفرستید یا یک پیام از کانال را فوروارد کنید.",
+                    reply_markup=_channel_picker_keyboard(slot),
+                )
+                return
 
-    if not chat_id:
+    if raw_target is None:
         await safe_answer(
             message,
-            "⚠️ کانال شناسایی نشد. لطفاً با دکمه پایین کانال را انتخاب کنید، یک پیام از آن فوروارد کنید یا آیدی `-100...` آن را بفرستید.",
+            "⚠️ آیدی کانال شناسایی نشد.\n"
+            "لطفاً آیدی عددی (مثلاً `-1001234567890`) بفرستید یا یک پیام از کانال فوروارد کنید.",
             reply_markup=_channel_picker_keyboard(slot),
         )
         return
 
-    ok, title, status_msg = await verify_channel_access(bot, chat_id)
-    if not ok:
+    ok, title, status_msg, resolved_id = await verify_channel_access(bot, raw_target)
+    if not ok or not resolved_id:
         await safe_answer(
             message,
-            f"❌ **{status_msg}**\n\nلطفاً مجوز ربات را بررسی کنید و دوباره تلاش کنید.",
+            f"❌ **{safe_md(status_msg)}**\n\n"
+            "لطفاً مطمئن شوید:\n"
+            "• ربات در کانال **ادمین** است و دسترسی **Post Messages** دارد.\n"
+            "• آیدی عددی صحیح است (مثال: `-1001234567890`).",
             reply_markup=_channel_picker_keyboard(slot),
         )
         return
 
-    await set_archive_channel(slot, chat_id, title)
+    await set_archive_channel(slot, resolved_id, title)
     await state.clear()
     await safe_answer(
         message,
         f"✅ **{slot_label} با موفقیت ثبت شد!**\n\n"
-        f"📢 نام: **{title}**\n"
-        f"🆔 شناسه: `{chat_id}`\n"
-        f"🧪 وضعیت: {status_msg}",
+        f"📢 نام: **{safe_md(title)}**\n"
+        f"🆔 شناسه: `{resolved_id}`\n"
+        f"🧪 وضعیت: {safe_md(status_msg)}",
         reply_markup=get_admin_reply_keyboard(),
     )
     text, kb = await _render_archive_panel()

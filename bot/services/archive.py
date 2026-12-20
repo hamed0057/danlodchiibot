@@ -28,6 +28,7 @@ KEY_BACKUP_TITLE = "archive_backup_channel_title"
 KEY_API_ID = "telegram_api_id"
 KEY_API_HASH = "telegram_api_hash"
 KEY_LOCAL_API_URL = "local_bot_api_url"
+KEY_AUTO_COMPRESS = "auto_compress_50mb"
 
 _ENV_SYNC_ALLOWLIST = {"TELEGRAM_API_ID", "TELEGRAM_API_HASH", "LOCAL_BOT_API_URL"}
 
@@ -104,34 +105,65 @@ def _build_archive_caption(content_type: str, shortcode: Optional[str], url: str
     return f"{tags}{id_line}{url_line}"[:1020]
 
 
-async def verify_channel_access(bot: Bot, chat_id: int) -> Tuple[bool, str, str]:
+def _clean_chat_id_text(raw: str) -> str:
+    """Strips spaces and invisible Unicode/RTL bidi characters copied from Telegram clients."""
+    return re.sub(r"[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+", "", raw or "")
+
+
+def channel_id_candidates(raw_id: int | str) -> List[int]:
+    """Generates normalized Telegram channel ID candidates (handles missing -100 prefix)."""
+    s = _clean_chat_id_text(str(raw_id))
+    if not re.fullmatch(r"-?\d{5,20}", s):
+        return []
+    val = int(s)
+    cands = [val]
+    abs_s = s.lstrip("-")
+    if not s.startswith("-100"):
+        cands.append(int(f"-100{abs_s}"))
+    if not s.startswith("-"):
+        cands.append(-val)
+    # Deduplicate preserving order
+    return list(dict.fromkeys(cands))
+
+
+async def verify_channel_access(bot: Bot, chat_id: int | str) -> Tuple[bool, str, str, Optional[int]]:
     """
     Verifies the bot can see the channel and has admin permission to post messages.
-    Returns (ok, channel_title, status_message).
+    Auto-normalizes bare numeric IDs (adds -100 prefix if needed).
+    Returns (ok, channel_title, status_message, resolved_chat_id).
     """
-    try:
-        chat = await bot.get_chat(chat_id)
-        title = chat.title or str(chat_id)
-        if chat.type not in ("channel", "supergroup", "group"):
-            return False, title, "این مورد کانال یا گروه نیست."
-        me = await bot.get_me()
-        member = await bot.get_chat_member(chat_id, me.id)
-        if member.status == "creator":
-            return True, title, "اتصال موفق (سازنده کانال)."
-        if member.status != "administrator":
-            return False, title, "ربات هنوز ادمین این کانال نیست! لطفاً ابتدا ربات را با دسترسی ارسال پیام ادمین کنید."
-        if chat.type == "channel" and not getattr(member, "can_post_messages", False):
-            return False, title, "ربات ادمین است اما مجوز «ارسال پیام (Post Messages)» ندارد."
+    candidates = channel_id_candidates(chat_id)
+    if not candidates:
+        return False, str(chat_id), "آیدی عددی کانال نامعتبر است (مثال: -1001234567890).", None
 
-        # Live test ping & immediate delete
-        ping = await bot.send_message(chat_id=chat_id, text="✅ تست اتصال کانال آرشیو دانلودچی...")
+    last_err = ""
+    for cid in candidates:
         try:
-            await bot.delete_message(chat_id=chat_id, message_id=ping.message_id)
-        except Exception:
-            pass
-        return True, title, "اتصال و مجوز ارسال با موفقیت تایید شد!"
-    except Exception as e:
-        return False, str(chat_id), f"خطا در بررسی کانال: {str(e)[:120]}"
+            chat = await bot.get_chat(cid)
+            title = chat.title or str(chat.id)
+            if chat.type not in ("channel", "supergroup", "group"):
+                return False, title, "این مورد کانال یا گروه نیست.", None
+            me = await bot.get_me()
+            member = await bot.get_chat_member(chat.id, me.id)
+            if member.status == "creator":
+                return True, title, "اتصال موفق (سازنده کانال).", chat.id
+            if member.status != "administrator":
+                return False, title, "ربات هنوز ادمین این کانال نیست! لطفاً ابتدا ربات را با دسترسی ارسال پیام ادمین کنید.", chat.id
+            if chat.type == "channel" and not getattr(member, "can_post_messages", False):
+                return False, title, "ربات ادمین است اما مجوز «ارسال پیام (Post Messages)» ندارد.", chat.id
+
+            # Live test ping & immediate delete
+            ping = await bot.send_message(chat_id=chat.id, text="✅ تست اتصال کانال آرشیو دانلودچی...")
+            try:
+                await bot.delete_message(chat_id=chat.id, message_id=ping.message_id)
+            except Exception:
+                pass
+            return True, title, "اتصال و مجوز ارسال با موفقیت تایید شد!", chat.id
+        except Exception as e:
+            last_err = str(e)
+            continue
+
+    return False, str(chat_id), f"کانال پیدا نشد یا ربات عضو آن نیست ({last_err[:100]})", None
 
 
 async def _upload_items_to_channel(
@@ -415,12 +447,23 @@ def update_env_key(key: str, value: str, env_path: Optional[Path] = None) -> boo
         return False
 
 
-async def get_telegram_api_config() -> Dict[str, str]:
-    """Reads TELEGRAM_API_ID, TELEGRAM_API_HASH, and LOCAL_BOT_API_URL (DB with .env fallback)."""
+async def is_auto_compress_enabled() -> bool:
+    async with get_db_session() as session:
+        raw = await crud.get_system_setting(session, KEY_AUTO_COMPRESS, "true")
+    return _to_bool(raw, default=True)
+
+
+async def toggle_auto_compress() -> bool:
+    return await toggle_archive_setting(KEY_AUTO_COMPRESS, default=True)
+
+
+async def get_telegram_api_config() -> Dict[str, Any]:
+    """Reads TELEGRAM_API_ID, TELEGRAM_API_HASH, LOCAL_BOT_API_URL, and auto_compress_50mb."""
     async with get_db_session() as session:
         db_api_id = await crud.get_system_setting(session, KEY_API_ID, None)
         db_api_hash = await crud.get_system_setting(session, KEY_API_HASH, None)
         db_local_url = await crud.get_system_setting(session, KEY_LOCAL_API_URL, None)
+        db_compress = await crud.get_system_setting(session, KEY_AUTO_COMPRESS, "true")
 
     api_id = str(db_api_id).strip() if db_api_id not in (None, "") else str(settings.TELEGRAM_API_ID or "").strip()
     api_hash = str(db_api_hash).strip() if db_api_hash not in (None, "") else str(settings.TELEGRAM_API_HASH or "").strip()
@@ -433,6 +476,7 @@ async def get_telegram_api_config() -> Dict[str, str]:
         "api_id": api_id,
         "api_hash": api_hash,
         "local_api_url": local_url,
+        "auto_compress": _to_bool(db_compress, default=True),
     }
 
 

@@ -170,7 +170,8 @@ async def handle_instagram_link(message: Message, bot: Bot, state: FSMContext = 
         )
         return
 
-    if curr_state and "waiting_for_story" in str(curr_state) and shortcode:
+    # Only coerce to 'story' when user sent a profile username/story link, NOT a TikTok/Spotify/Reddit link!
+    if curr_state and "waiting_for_story" in str(curr_state) and shortcode and content_type in ('profile', 'story', 'unknown'):
         content_type = 'story'
         url = f"https://www.instagram.com/stories/{shortcode}/"
 
@@ -283,7 +284,8 @@ async def enqueue_download_url(
         return False
 
     if queue_manager.is_user_processing_url(user_id, url):
-        await bot.send_message(
+        await safe_send(
+            bot,
             chat_id=chat_id,
             text=(
                 "⚠️ **این درخواست قبلاً توسط شما ارسال شده و در صف دانلود است!**\n\n"
@@ -291,14 +293,14 @@ async def enqueue_download_url(
                 "لطفاً صبور باشید و تا ارسال فایل، درخواست تکراری ارسال نکنید."
             ),
             reply_to_message_id=reply_to_message_id,
-            parse_mode="Markdown"
         )
         return False
 
     # Prevent a single user from overwhelming the queue
     user_active_jobs = queue_manager.get_user_active_jobs_count(user_id)
     if user_active_jobs >= 3:
-        await bot.send_message(
+        await safe_send(
+            bot,
             chat_id=chat_id,
             text=(
                 "⚠️ **تعداد درخواست‌های همزمان شما به سقف مجاز (۳ دانلود) رسیده است!**\n\n"
@@ -306,7 +308,6 @@ async def enqueue_download_url(
                 "لطفاً صبور باشید تا دانلود‌های قبلی تمام شوند، سپس لینک جدید ارسال کنید."
             ),
             reply_to_message_id=reply_to_message_id,
-            parse_mode="Markdown"
         )
         return False
 
@@ -772,6 +773,7 @@ async def cb_get_audio(callback: CallbackQuery, bot: Bot):
 
     target_url = None
     target_shortcode = None
+    target_content_type = None
     cache_key = None
     cached = None
     caption = ""
@@ -783,6 +785,7 @@ async def cb_get_audio(callback: CallbackQuery, bot: Bot):
             if dl:
                 target_url = dl.url
                 target_shortcode = dl.shortcode
+                target_content_type = dl.content_type
                 caption = dl.caption or ""
                 cache_key = f"{dl.content_type}:{dl.shortcode}" if dl.shortcode else None
 
@@ -791,8 +794,8 @@ async def cb_get_audio(callback: CallbackQuery, bot: Bot):
 
         # Check media cache
         cached = await crud.get_cached_media(session, cache_key)
-        if (not cached or not cached.audio_file_id) and not cache_key.startswith(("reel:", "post:", "tv:", "story:")):
-            for prefix in ("reel:", "post:", "tv:"):
+        if (not cached or not cached.audio_file_id) and not cache_key.startswith(("reel:", "post:", "tv:", "story:", "tiktok:", "reddit:", "pinterest:")):
+            for prefix in ("reel:", "post:", "tv:", "tiktok:", "reddit:"):
                 cand = await crud.get_cached_media(session, f"{prefix}{cache_key}")
                 if cand:
                     cached = cand
@@ -800,6 +803,8 @@ async def cb_get_audio(callback: CallbackQuery, bot: Bot):
                     break
 
         if cached:
+            if not target_content_type:
+                target_content_type = cached.content_type
             if not target_url:
                 c_type = cached.content_type if cached.content_type in ('reel', 'post', 'tv') else 'reel'
                 sc = cache_key.split(':', 1)[-1]
@@ -887,7 +892,7 @@ async def cb_get_audio(callback: CallbackQuery, bot: Bot):
                         await crud.save_media_cache(
                             session=session,
                             cache_key=cache_key,
-                            content_type='reel',
+                            content_type=target_content_type or 'reel',
                             media_data=[],
                             caption=caption or result.caption,
                             audio_file_id=sent_msg.audio.file_id

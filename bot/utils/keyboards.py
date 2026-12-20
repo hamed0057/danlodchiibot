@@ -26,7 +26,7 @@ def ikb_btn(text: str, style: Optional[str] = None, **kwargs) -> InlineKeyboardB
 
 
 def get_main_keyboard(is_admin: bool = False) -> ReplyKeyboardMarkup:
-    """Ultra-clean 2x3 main menu with zero duplicates or confusing clutter."""
+    """Minimal, zero-clutter 3-button main menu; Settings/History/Support live inside My Account."""
     kb = [
         [
             kb_btn("📸 ابزار اینستا", style="primary"),
@@ -34,11 +34,6 @@ def get_main_keyboard(is_admin: bool = False) -> ReplyKeyboardMarkup:
         ],
         [
             kb_btn("❓ راهنما"),
-            kb_btn("⚙️ تنظیمات"),
-        ],
-        [
-            kb_btn("📚 تاریخچه"),
-            kb_btn("💬 پشتیبانی"),
         ],
     ]
     if is_admin:
@@ -116,7 +111,7 @@ def get_admin_reply_keyboard() -> ReplyKeyboardMarkup:
 
 
 def get_account_menu_keyboard() -> InlineKeyboardMarkup:
-    """Color-coded inline sub-menu keyboard under My Account."""
+    """Color-coded inline sub-menu under My Account (Settings, History, Support, Referral)."""
     kb = [
         [
             ikb_btn("🎁 دعوت دوستان (+سهمیه دائمی)", callback_data="acc_referral", style="success")
@@ -126,7 +121,8 @@ def get_account_menu_keyboard() -> InlineKeyboardMarkup:
             ikb_btn("📚 تاریخچه", callback_data="acc_history")
         ],
         [
-            ikb_btn("🔄 بروزرسانی حساب", callback_data="acc_refresh", style="primary")
+            ikb_btn("💬 پشتیبانی", callback_data="open_support", style="primary"),
+            ikb_btn("🔄 بروزرسانی حساب", callback_data="acc_refresh")
         ]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)

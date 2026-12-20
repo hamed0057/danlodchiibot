@@ -19,7 +19,7 @@ from bot.downloader.instagram import downloader, DownloadResult
 from bot.downloader.account_pool import account_pool
 from bot.downloader.audio import extract_audio_from_video
 from bot.downloader.video_optimizer import compress_video_under_limit, TELEGRAM_MAX_STANDARD_BYTES
-from bot.services.archive import archive_and_mirror_upload, copy_from_archive_failover
+from bot.services.archive import archive_and_mirror_upload, copy_from_archive_failover, is_auto_compress_enabled
 from bot.utils.keyboards import ikb_btn
 from bot.utils.telegram_helpers import safe_chat_action, strip_md
 
@@ -350,23 +350,31 @@ class DownloadQueueManager:
                 result.cleanup()
             return
 
-        # 3.5 Auto-compress oversized videos (>48.5 MB) when Local Bot API Server is not enabled
+        # 3.5 Auto-compress oversized videos (>48.5 MB) when Local Bot API Server is not enabled & toggle is ON
         if not settings.LOCAL_BOT_API_URL and result.items:
-            for it in result.items:
-                if it.media_type == 'video' and it.file_path and it.file_path.exists():
-                    if it.file_size > TELEGRAM_MAX_STANDARD_BYTES:
+            oversized_videos = [
+                it for it in result.items
+                if it.media_type == 'video' and it.file_path and it.file_path.exists()
+                and it.file_size > TELEGRAM_MAX_STANDARD_BYTES
+            ]
+            if oversized_videos:
+                if await is_auto_compress_enabled():
+                    for it in oversized_videos:
                         mb = it.file_size / (1024 * 1024)
                         await self._update_job_status(
                             job,
                             f"🗜 حجم ویدیو {mb:.0f} مگابایت است؛ در حال بهینه‌سازی خودکار برای ارسال بدون محدودیت..."
                         )
+                        orig_name = it.file_name
                         compressed = await compress_video_under_limit(
                             it.file_path, known_duration=it.duration
                         )
                         if compressed and compressed.exists():
                             it.file_path = compressed
-                            it.file_name = f"{it.file_path.stem}.mp4"
+                            it.file_name = orig_name if orig_name.lower().endswith(".mp4") else f"{it.file_path.stem.replace('_tg48', '')}.mp4"
                             it.file_size = compressed.stat().st_size
+                else:
+                    logger.info(f"Skipping compression for job {job.job_id} (auto_compress_50mb is OFF).")
 
         # 4. Upload and deliver (Archive-first: upload ONCE to Primary + mirror to Backup, then send via file_id!)
         job.status = JobStatus.SENDING
@@ -442,8 +450,8 @@ class DownloadQueueManager:
             if any(kw in err_str.lower() for kw in ("too large", "entity too large", "too big")):
                 fail_msg = (
                     "❌ **حجم این ویدیو/فایل از سقف ۵۰ مگابایت تلگرام بیشتر است.**\n\n"
-                    "💡 سرورهای استاندارد تلگرام اجازه آپلود مستقیم فایل بالای ۵۰ مگابایت را نمی‌دهند.\n"
-                    "برای برداشتن این محدودیت و امکان آپلود تا سقف ۲ گیگابایت، مدیر سرور می‌تواند گزینه Local Bot API Server را فعال فرماید."
+                    "💡 مدیر ربات می‌تواند از `/admin → 🗄 کانال‌های آرشیو → 🚀 API و سقف ۲ گیگ` "
+                    "فشرده‌سازی خودکار را روشن کند یا Local Bot API Server (تا ۲ گیگابایت) را فعال نماید."
                 )
             else:
                 fail_msg = f"خطای سرور تلگرام در ارسال فایل: {err_str[:120]}"

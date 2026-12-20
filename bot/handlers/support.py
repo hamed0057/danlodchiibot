@@ -30,6 +30,21 @@ async def btn_support(message: Message, state: FSMContext):
     )
 
 
+@router.callback_query(F.data == "open_support")
+async def cb_open_support(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(SupportState.waiting_for_message)
+    cancel_kb = InlineKeyboardMarkup(inline_keyboard=[[
+        ikb_btn(text="❌ انصراف", callback_data="cancel_flow", style="danger")
+    ]])
+    await safe_answer(
+        callback.message,
+        "💬 **بخش پشتیبانی ربات دانلودچی**\n\n"
+        "لطفاً سؤال، نظر یا مشکل خود را در قالب یک پیام متنی بنویسید و ارسال کنید:",
+        reply_markup=cancel_kb
+    )
+    await callback.answer()
+
+
 
 @router.message(SupportState.waiting_for_message, F.text == "/cancel")
 async def cancel_support(message: Message, state: FSMContext):

@@ -655,13 +655,19 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(tok), 12)
         self.assertEqual(resolve_inline_token(tok), long_sc_url)
 
-        # Colored keyboards build cleanly with simplified 2x3 main menu & help inline bar
+        # Colored keyboards build cleanly with ultra-minimal 3-button main menu & account hub
+        from bot.utils.keyboards import get_account_menu_keyboard
         main_kb = get_main_keyboard()
+        acc_kb = get_account_menu_keyboard()
         help_kb = get_help_inline_keyboard()
         plat_kb = get_platforms_keyboard("tiktok")
         admin_kb = get_admin_main_keyboard()
-        self.assertEqual(len(main_kb.keyboard), 3)
-        self.assertEqual(sum(len(r) for r in main_kb.keyboard), 6)
+        self.assertEqual(len(main_kb.keyboard), 2)
+        self.assertEqual(sum(len(r) for r in main_kb.keyboard), 3)
+        acc_cbs = [b.callback_data for r in acc_kb.inline_keyboard for b in r if b.callback_data]
+        self.assertIn("open_user_settings", acc_cbs)
+        self.assertIn("acc_history", acc_cbs)
+        self.assertIn("open_support", acc_cbs)
         self.assertGreaterEqual(len(help_kb.inline_keyboard), 2)
         self.assertGreaterEqual(len(plat_kb.inline_keyboard), 3)
         self.assertGreaterEqual(len(admin_kb.inline_keyboard), 8)
@@ -828,6 +834,17 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
             self.assertIn("TELEGRAM_API_ID=99999EVIL=1", content)
             self.assertNotIn("\nEVIL=1", content)
             self.assertIn(f"TELEGRAM_API_HASH={'a' * 32}", content)
+
+        # 5. Channel ID normalization (strips hidden RTL chars & adds -100 prefix) + auto-compress toggle
+        from bot.services.archive import channel_id_candidates, is_auto_compress_enabled, toggle_auto_compress
+        cands = channel_id_candidates("\u200f 1234567890 \u200e")
+        self.assertIn(1234567890, cands)
+        self.assertIn(-1001234567890, cands)
+        self.assertEqual(channel_id_candidates("-1009876543210")[0], -1009876543210)
+        before_c = await is_auto_compress_enabled()
+        toggled_c = await toggle_auto_compress()
+        self.assertEqual(toggled_c, not before_c)
+        self.assertEqual(await toggle_auto_compress(), before_c)
 
 
 if __name__ == "__main__":

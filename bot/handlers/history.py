@@ -88,16 +88,31 @@ async def cb_redownload(callback: CallbackQuery):
                 if cached:
                     break
         if not cached:
-            stmt = (
-                select(Download)
-                .where(Download.user_id == user_id, Download.shortcode == shortcode)
-                .order_by(desc(Download.id))
-                .limit(1)
-            )
-            prev_dl = (await session.execute(stmt)).scalar_one_or_none()
-            if prev_dl and prev_dl.url:
-                fallback_dl_url = prev_dl.url
-                fallback_dl_type = prev_dl.content_type
+            cached = await crud.get_archived_media(session, shortcode)
+        if not cached:
+            for prefix in (
+                "reel:", "post:", "profile:", "spotify:", "music:",
+                "tiktok:", "pinterest:", "soundcloud:", "reddit:"
+            ):
+                cached = await crud.get_archived_media(session, f"{prefix}{shortcode}")
+                if cached:
+                    break
+        stmt = (
+            select(Download)
+            .where(Download.user_id == user_id, Download.shortcode == shortcode)
+            .order_by(desc(Download.id))
+            .limit(1)
+        )
+        prev_dl = (await session.execute(stmt)).scalar_one_or_none()
+        if prev_dl and prev_dl.url:
+            fallback_dl_url = prev_dl.url
+            fallback_dl_type = prev_dl.content_type
+
+        target_plat = crud.content_type_to_platform(fallback_dl_type or (cached.content_type if cached else ""))
+        if target_plat and not await crud.is_platform_enabled(session, target_plat):
+            _, p_label = crud.PLATFORM_META.get(target_plat, ("🌐", target_plat))
+            await callback.answer(f"⛔ دانلود از {p_label} موقتاً غیرفعال است.", show_alert=True)
+            return
 
     if cached:
         from bot.queue.manager import queue_manager
@@ -106,10 +121,10 @@ async def cb_redownload(callback: CallbackQuery):
         job = DownloadJob.create(
             user_id=user_id,
             chat_id=callback.message.chat.id,
-            url=f"https://instagram.com/p/{shortcode}/",
+            url=fallback_dl_url or f"https://instagram.com/p/{shortcode}/",
             content_type=cached.content_type,
             shortcode=shortcode,
-            download_db_id=0
+            download_db_id=prev_dl.id if prev_dl else 0
         )
 
         sent = await queue_manager._send_cached_media(job, cached)

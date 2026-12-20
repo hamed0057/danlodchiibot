@@ -48,7 +48,8 @@ def render_settings_view(user_settings: Dict[str, Any]) -> Tuple[str, InlineKeyb
         [ikb_btn(text=btn_file, callback_data="toggle_setting:send_as_file", style="success" if send_as_file else "primary")],
         [ikb_btn(text=btn_cap, callback_data="toggle_setting:include_caption", style="success" if include_caption else None)],
         [ikb_btn(text=btn_fmt, callback_data="cycle_setting:default_format", style="primary")],
-        [ikb_btn(text="🔄 بازنشانی به حالت پیش‌فرض", callback_data="reset_user_settings", style="danger")]
+        [ikb_btn(text="🔄 بازنشانی به پیش‌فرض", callback_data="reset_user_settings", style="danger")],
+        [ikb_btn(text="🔙 بازگشت به حساب", callback_data="acc_back")],
     ])
     return msg, kb
 

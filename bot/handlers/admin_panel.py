@@ -9,6 +9,7 @@ from bot.config import settings
 from bot.database.session import get_db_session
 from bot.database import crud
 from bot.utils.keyboards import get_admin_main_keyboard, get_admin_reply_keyboard, get_main_keyboard, ikb_btn
+from bot.utils.telegram_helpers import safe_answer, safe_md
 from bot.queue.manager import queue_manager
 from bot.downloader.account_pool import account_pool
 from bot.services.cleanup import cleanup_service, get_downloads_dir_stats
@@ -196,7 +197,7 @@ async def btn_admin_channels(message: Message):
         lines.append("در حال حاضر هیچ کانال اجباری ثبت نشده است.")
     else:
         for idx, ch in enumerate(channels, 1):
-            lines.append(f"{idx}. {ch.title} (`{ch.channel_id}`)\n   🔗 {ch.invite_link}")
+            lines.append(f"{idx}. {safe_md(ch.title)} (`{ch.channel_id}`)\n   🔗 {ch.invite_link}")
             buttons.append([
                 InlineKeyboardButton(text=f"❌ حذف #{idx} ({ch.title[:15]})", callback_data=f"del_channel:{ch.channel_id}")
             ])
@@ -204,7 +205,7 @@ async def btn_admin_channels(message: Message):
     buttons.append([InlineKeyboardButton(text="➕ افزودن کانال جدید", callback_data="add_channel")])
     buttons.append([InlineKeyboardButton(text="🔙 بازگشت به منوی اصلی", callback_data="admin_menu")])
 
-    await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons), parse_mode="Markdown")
+    await safe_answer(message, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
 @router.message(F.text == "💬 تیکت‌های پشتیبانی")
@@ -226,13 +227,13 @@ async def btn_admin_tickets(message: Message):
     for t in tickets:
         date_str = t.created_at.strftime("%Y/%m/%d %H:%M") if t.created_at else "-"
         preview = (t.text[:35] + "...") if len(t.text) > 35 else t.text
-        lines.append(f"• #{t.id} از کاربر `{t.user_id}` ({date_str}):\n  _{preview}_\n")
+        lines.append(f"• #{t.id} از کاربر `{t.user_id}` ({date_str}):\n  _{safe_md(preview)}_\n")
         buttons.append([
             InlineKeyboardButton(text=f"✍️ پاسخ به تیکت #{t.id}", callback_data=f"reply_ticket:{t.id}")
         ])
 
     buttons.append([InlineKeyboardButton(text="🔙 بازگشت به منوی اصلی", callback_data="admin_menu")])
-    await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons), parse_mode="Markdown")
+    await safe_answer(message, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
 @router.message(F.text == "🍪 اکانت‌ها و کوکی‌ها")
