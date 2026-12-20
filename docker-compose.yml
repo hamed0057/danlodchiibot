@@ -1,4 +1,21 @@
 services:
+  # Optional official Telegram Local Bot API Server (lifts upload limit from 50 MB to 2 GB!)
+  # Start with: docker compose --profile local-api up -d --build
+  # Set TELEGRAM_API_ID, TELEGRAM_API_HASH, and LOCAL_BOT_API_URL=http://telegram-bot-api:8081 in .env
+  telegram-bot-api:
+    image: aiogram/telegram-bot-api:latest
+    container_name: danlodchii-bot-api
+    profiles: ["local-api"]
+    restart: unless-stopped
+    environment:
+      TELEGRAM_API_ID: "${TELEGRAM_API_ID:-}"
+      TELEGRAM_API_HASH: "${TELEGRAM_API_HASH:-}"
+      TELEGRAM_LOCAL: "1"
+    volumes:
+      - ./data/tg-bot-api:/var/lib/telegram-bot-api
+    ports:
+      - "127.0.0.1:8081:8081"
+
   danlodchiibot:
     build: .
     container_name: danlodchiibot

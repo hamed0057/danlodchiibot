@@ -223,10 +223,13 @@ def get_admin_main_keyboard() -> InlineKeyboardMarkup:
         ],
         [
             ikb_btn("🌐 مدیریت پلتفرم‌ها", callback_data="admin_platforms", style="primary"),
-            ikb_btn("🖥️ وضعیت سرور", callback_data="admin_monitoring")
+            ikb_btn("🗄 کانال‌های آرشیو", callback_data="admin_archive", style="primary")
         ],
         [
             ikb_btn("📦 بکاپ و بازیابی", callback_data="admin_backup", style="success"),
+            ikb_btn("🖥️ وضعیت سرور", callback_data="admin_monitoring")
+        ],
+        [
             ikb_btn("❌ بستن پنل", callback_data="admin_close", style="danger")
         ]
     ]

@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot.database.models import (
     User, Download, MediaCache, Referral, Group,
     MandatoryChannel, SupportTicket, BroadcastJob, SystemSetting, AdminLog,
-    ExemptionRequest, StoryProfileView, StoryMonitor
+    ExemptionRequest, StoryProfileView, StoryMonitor, ArchivedMedia
 )
 
 def get_utc_now() -> datetime.datetime:
@@ -1392,3 +1392,74 @@ async def get_broadcast_audiences_count(session: AsyncSession) -> Dict[str, int]
         "exhausted_quota": exhausted_quota,
         "inactive_3days": inactive_3days
     }
+
+
+# -------------------------------------------------------------
+# Dual Archive Channel Helpers (Permanent Primary + Backup)
+# -------------------------------------------------------------
+async def get_archived_media(session: AsyncSession, cache_key: str) -> Optional[ArchivedMedia]:
+    stmt = select(ArchivedMedia).where(ArchivedMedia.cache_key == cache_key)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def save_archived_media(
+    session: AsyncSession,
+    cache_key: str,
+    content_type: str,
+    media_data: List[Dict[str, Any]],
+    caption: Optional[str] = None,
+    audio_file_id: Optional[str] = None,
+    primary_channel_id: Optional[int] = None,
+    primary_message_ids: Optional[List[int]] = None,
+    backup_channel_id: Optional[int] = None,
+    backup_message_ids: Optional[List[int]] = None,
+    total_size: int = 0,
+) -> ArchivedMedia:
+    plat = content_type_to_platform(content_type)
+    existing = await get_archived_media(session, cache_key)
+    if existing:
+        existing.content_type = content_type
+        existing.platform = plat
+        existing.media_data_json = json.dumps(media_data, ensure_ascii=False)
+        if caption is not None:
+            existing.caption = caption
+        if audio_file_id is not None:
+            existing.audio_file_id = audio_file_id
+        if primary_channel_id is not None:
+            existing.primary_channel_id = primary_channel_id
+        if primary_message_ids is not None:
+            existing.primary_message_ids_json = json.dumps(primary_message_ids)
+        if backup_channel_id is not None:
+            existing.backup_channel_id = backup_channel_id
+        if backup_message_ids is not None:
+            existing.backup_message_ids_json = json.dumps(backup_message_ids)
+        if total_size > 0:
+            existing.total_size = total_size
+        await session.flush()
+        return existing
+
+    rec = ArchivedMedia(
+        cache_key=cache_key,
+        content_type=content_type,
+        platform=plat,
+        primary_channel_id=primary_channel_id,
+        primary_message_ids_json=json.dumps(primary_message_ids) if primary_message_ids else None,
+        backup_channel_id=backup_channel_id,
+        backup_message_ids_json=json.dumps(backup_message_ids) if backup_message_ids else None,
+        media_data_json=json.dumps(media_data, ensure_ascii=False),
+        caption=caption,
+        audio_file_id=audio_file_id,
+        total_size=total_size,
+    )
+    session.add(rec)
+    await session.flush()
+    return rec
+
+
+async def get_archive_stats(session: AsyncSession) -> Dict[str, Any]:
+    count = (await session.execute(select(func.count(ArchivedMedia.id)))).scalar() or 0
+    total_bytes = (await session.execute(
+        select(func.coalesce(func.sum(ArchivedMedia.total_size), 0))
+    )).scalar() or 0
+    return {"count": count, "total_bytes": total_bytes}
+

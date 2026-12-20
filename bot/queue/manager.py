@@ -18,6 +18,8 @@ from bot.queue.job import DownloadJob, JobStatus
 from bot.downloader.instagram import downloader, DownloadResult
 from bot.downloader.account_pool import account_pool
 from bot.downloader.audio import extract_audio_from_video
+from bot.downloader.video_optimizer import compress_video_under_limit, TELEGRAM_MAX_STANDARD_BYTES
+from bot.services.archive import archive_and_mirror_upload, copy_from_archive_failover
 from bot.utils.keyboards import ikb_btn
 from bot.utils.telegram_helpers import safe_chat_action, strip_md
 
@@ -165,7 +167,7 @@ class DownloadQueueManager:
         job.status = JobStatus.DOWNLOADING
         cache_key = self._compute_cache_key(job)
 
-        # 1. Check Media Cache First (only for safe cacheable types; bypass for selective new stories)
+        # 1. Check Media Cache First, then Permanent Dual Archive (Primary + Backup failover!)
         if cache_key and not job.target_story_ids:
             async with get_db_session() as session:
                 cached = await crud.get_cached_media(session, cache_key)
@@ -187,6 +189,46 @@ class DownloadQueueManager:
                             status="COMPLETED",
                             file_id=first_file_id,
                             caption=cached.caption
+                        )
+                        if job.is_group:
+                            await crud.increment_group_download(session, job.chat_id)
+                        await self._notify_completed(job)
+                        return
+
+                # Fallback to permanent ArchivedMedia (survives 3-day cache TTL & DB cache clears!)
+                archived = await crud.get_archived_media(session, cache_key)
+                if archived:
+                    logger.info(f"Worker {worker_id}: Permanent Archive HIT for {cache_key}")
+                    delivered = await self._send_cached_media(job, archived)
+                    if not delivered:
+                        include_cap = getattr(job, 'include_caption', True)
+                        cap_txt = _format_caption(archived.caption) if include_cap else ""
+                        has_cap = bool(archived.caption and archived.caption.strip())
+                        kb = self._build_media_keyboard(
+                            job,
+                            has_audio=bool(archived.audio_file_id),
+                            has_caption=has_cap,
+                            is_file=getattr(job, 'send_as_file', False),
+                            target_shortcode=job.shortcode,
+                        )
+                        delivered = await copy_from_archive_failover(
+                            self.bot, job.chat_id, archived, caption=cap_txt, reply_markup=kb
+                        )
+                    if delivered:
+                        job.status = JobStatus.COMPLETED
+                        first_file_id = None
+                        try:
+                            m_items = json.loads(archived.media_data_json)
+                            if m_items and isinstance(m_items, list):
+                                first_file_id = m_items[0].get('file_id')
+                        except Exception:
+                            pass
+                        await crud.update_download_status(
+                            session=session,
+                            download_id=job.download_db_id,
+                            status="COMPLETED",
+                            file_id=first_file_id,
+                            caption=archived.caption
                         )
                         if job.is_group:
                             await crud.increment_group_download(session, job.chat_id)
@@ -308,7 +350,25 @@ class DownloadQueueManager:
                 result.cleanup()
             return
 
-        # 4. Upload and deliver
+        # 3.5 Auto-compress oversized videos (>48.5 MB) when Local Bot API Server is not enabled
+        if not settings.LOCAL_BOT_API_URL and result.items:
+            for it in result.items:
+                if it.media_type == 'video' and it.file_path and it.file_path.exists():
+                    if it.file_size > TELEGRAM_MAX_STANDARD_BYTES:
+                        mb = it.file_size / (1024 * 1024)
+                        await self._update_job_status(
+                            job,
+                            f"🗜 حجم ویدیو {mb:.0f} مگابایت است؛ در حال بهینه‌سازی خودکار برای ارسال بدون محدودیت..."
+                        )
+                        compressed = await compress_video_under_limit(
+                            it.file_path, known_duration=it.duration
+                        )
+                        if compressed and compressed.exists():
+                            it.file_path = compressed
+                            it.file_name = f"{it.file_path.stem}.mp4"
+                            it.file_size = compressed.stat().st_size
+
+        # 4. Upload and deliver (Archive-first: upload ONCE to Primary + mirror to Backup, then send via file_id!)
         job.status = JobStatus.SENDING
         first_media_type = result.items[0].media_type if result.items else ""
         upload_action = (
@@ -323,7 +383,24 @@ class DownloadQueueManager:
         )
 
         try:
-            media_records = await self._send_downloaded_result(job, result)
+            media_records = None
+            # Upload once to Primary Archive Channel + mirror to Backup Channel (zero extra bandwidth!)
+            archived_records = await archive_and_mirror_upload(self.bot, job, result, cache_key)
+            if archived_records:
+                class _TempCachedView:
+                    def __init__(self, r_list, cap, ctype):
+                        self.media_data_json = json.dumps(r_list, ensure_ascii=False)
+                        self.caption = cap
+                        self.content_type = ctype
+                        self.audio_file_id = next((m["file_id"] for m in r_list if m.get("type") == "audio"), None)
+
+                temp_view = _TempCachedView(archived_records, result.caption, result.content_type)
+                if await self._send_cached_media(job, temp_view):
+                    media_records = archived_records
+
+            if not media_records:
+                media_records = await self._send_downloaded_result(job, result)
+
             job.status = JobStatus.COMPLETED
             # Track whether result had video items (for audio extraction button)
             job.has_video = any(r.get('type') == 'video' for r in media_records)

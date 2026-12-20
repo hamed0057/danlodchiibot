@@ -206,6 +206,27 @@ class StoryProfileView(Base):
     user = relationship("User")
 
 
+class ArchivedMedia(Base):
+    __tablename__ = "archived_media"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    cache_key = Column(String(255), unique=True, nullable=False, index=True)
+    content_type = Column(String(50), nullable=False)
+    platform = Column(String(50), nullable=True, index=True)
+
+    primary_channel_id = Column(BigInteger, nullable=True)
+    primary_message_ids_json = Column(Text, nullable=True)  # JSON list[int]
+    backup_channel_id = Column(BigInteger, nullable=True)
+    backup_message_ids_json = Column(Text, nullable=True)   # JSON list[int]
+
+    media_data_json = Column(Text, nullable=False)          # JSON list[{'type','file_id','file_name','file_size',...}]
+    caption = Column(Text, nullable=True)
+    audio_file_id = Column(String(255), nullable=True)
+    total_size = Column(BigInteger, default=0)
+
+    created_at = Column(DateTime, default=utc_now, index=True)
+
+
 class StoryMonitor(Base):
     __tablename__ = "story_monitors"
 

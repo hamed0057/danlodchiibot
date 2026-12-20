@@ -737,6 +737,82 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(old_dir.exists())
             self.assertTrue(fresh_dir.exists())
 
+    async def test_14_dual_archive_and_video_compression(self):
+        """Test dual archive config, DB persistence, backup failover, and FFmpeg compression."""
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        import imageio_ffmpeg
+        from bot.services.archive import (
+            get_archive_config, set_archive_channel,
+            should_archive_content, copy_from_archive_failover,
+        )
+        from bot.downloader.video_optimizer import compress_video_under_limit
+
+        # 1. Dual channel config + story privacy exclusion
+        await set_archive_channel("primary", -1001111111111, "Primary Test")
+        await set_archive_channel("backup", -1002222222222, "Backup Test")
+        cfg = await get_archive_config()
+        self.assertEqual(cfg["primary_id"], -1001111111111)
+        self.assertEqual(cfg["backup_id"], -1002222222222)
+        self.assertTrue(should_archive_content(cfg, "reel"))
+        self.assertTrue(should_archive_content(cfg, "spotify"))
+        self.assertFalse(should_archive_content(cfg, "story"))
+
+        # 2. Save permanent ArchivedMedia + verify backup failover when primary fails
+        async with get_db_session() as session:
+            arch = await crud.save_archived_media(
+                session=session,
+                cache_key="reel:ARCHIVE_UNIT_1",
+                content_type="reel",
+                media_data=[{"type": "video", "file_id": "fid_123", "file_size": 50000}],
+                caption="Test archive caption",
+                primary_channel_id=-1001111111111,
+                primary_message_ids=[42],
+                backup_channel_id=-1002222222222,
+                backup_message_ids=[99],
+                total_size=50000,
+            )
+            stats = await crud.get_archive_stats(session)
+            self.assertGreaterEqual(stats["count"], 1)
+
+        calls = []
+
+        class _FakeBot:
+            async def copy_message(self, chat_id, from_chat_id, message_id, **kwargs):
+                calls.append((from_chat_id, message_id))
+                if from_chat_id == -1001111111111:
+                    raise RuntimeError("Primary message deleted")
+                return type("Msg", (), {"message_id": 123})()
+
+        ok = await copy_from_archive_failover(_FakeBot(), 555, arch, caption="ok")
+        self.assertTrue(ok)
+        self.assertEqual(calls, [(-1001111111111, 42), (-1002222222222, 99)])
+
+        # Clean up test archive settings
+        await set_archive_channel("primary", None, "")
+        await set_archive_channel("backup", None, "")
+
+        # 3. Real FFmpeg smart video compression check
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "sample.mp4"
+            ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
+            subprocess.run(
+                [
+                    ffmpeg_bin, "-y",
+                    "-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=15",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                    str(src),
+                ],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30
+            )
+            out = await compress_video_under_limit(
+                src, known_duration=2.0, target_bytes=200_000, max_bytes=400_000
+            )
+            self.assertIsNotNone(out)
+            self.assertTrue(out.exists() and 10_000 < out.stat().st_size <= 400_000)
+
 
 if __name__ == "__main__":
     unittest.main()
