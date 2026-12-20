@@ -33,6 +33,8 @@ class DownloadJob:
     target_story_ids: Optional[List[str]] = None
     send_as_file: bool = False
     include_caption: bool = True
+    clean_mode: bool = False
+    show_buttons: bool = True
 
     @classmethod
     def create(
@@ -48,7 +50,9 @@ class DownloadJob:
         quota_cost: int = 1,
         target_story_ids: Optional[List[str]] = None,
         send_as_file: bool = False,
-        include_caption: bool = True
+        include_caption: bool = True,
+        clean_mode: bool = False,
+        show_buttons: bool = True
     ) -> "DownloadJob":
         return cls(
             job_id=uuid.uuid4().hex[:12],
@@ -65,5 +69,7 @@ class DownloadJob:
             quota_cost=quota_cost,
             target_story_ids=target_story_ids,
             send_as_file=send_as_file,
-            include_caption=include_caption
+            include_caption=include_caption,
+            clean_mode=clean_mode,
+            show_buttons=show_buttons
         )

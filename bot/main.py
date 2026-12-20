@@ -30,6 +30,7 @@ from bot.middlewares.rate_limit import RateLimitMiddleware
 from bot.services.story_monitor import story_monitor_service
 from bot.services.backup import backup_service
 from bot.services.daily_report import daily_report_service
+from bot.services.cleanup import cleanup_service
 from bot.downloader.account_pool import account_pool
 
 # Handlers
@@ -130,6 +131,7 @@ async def main():
     story_monitor_service.start(bot)
     backup_service.start(bot)
     daily_report_service.start(bot)
+    cleanup_service.start(bot)
 
     try:
         # Delete any pending updates to start fresh
@@ -148,7 +150,8 @@ async def main():
                 BotCommand(command="settings", description="تنظیمات کیفیت و فرمت"),
                 BotCommand(command="history", description="تاریخچه دانلودها"),
                 BotCommand(command="monitor", description="استوریچک اینستاگرام"),
-                BotCommand(command="help", description="راهنمای کامل"),
+                BotCommand(command="help", description="راهنما و نمونه لینک‌ها"),
+                BotCommand(command="groupsettings", description="تنظیمات ربات در گروه"),
                 BotCommand(command="cancel", description="لغو عملیات جاری"),
             ])
         except Exception as e:
@@ -157,6 +160,7 @@ async def main():
         await dp.start_polling(bot)
     finally:
         logger.info("Shutting down bot and worker queues...")
+        await cleanup_service.stop()
         await daily_report_service.stop()
         await story_monitor_service.stop()
         await queue_manager.stop()

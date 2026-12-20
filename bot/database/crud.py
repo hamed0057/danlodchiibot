@@ -480,6 +480,92 @@ async def get_user_download_history(
     return list(res.scalars().all())
 
 
+PLATFORM_CONTENT_TYPES: Dict[str, List[str]] = {
+    "instagram": ["reel", "post", "carousel", "story", "highlight", "profile", "tv", "share"],
+    "tiktok": ["tiktok"],
+    "spotify": ["spotify", "spotify_short", "spotify_collection", "music"],
+    "pinterest": ["pinterest"],
+    "soundcloud": ["soundcloud", "soundcloud_collection"],
+    "reddit": ["reddit"],
+}
+
+PLATFORM_META: Dict[str, Tuple[str, str]] = {
+    "instagram": ("📸", "اینستاگرام"),
+    "tiktok": ("🎵", "تیک‌تاک"),
+    "spotify": ("🎧", "اسپاتیفای"),
+    "pinterest": ("📌", "پینترست"),
+    "soundcloud": ("☁️", "ساندکلود"),
+    "reddit": ("👽", "ردیت"),
+}
+
+
+def content_type_to_platform(content_type: str) -> Optional[str]:
+    ctype = (content_type or "").lower()
+    for plat, types in PLATFORM_CONTENT_TYPES.items():
+        if ctype in types:
+            return plat
+    return None
+
+
+async def is_platform_enabled(session: AsyncSession, platform_or_ctype: str) -> bool:
+    """Checks whether a platform (or content_type belonging to it) is enabled by admin."""
+    key = (platform_or_ctype or "").lower()
+    plat = key if key in PLATFORM_CONTENT_TYPES else content_type_to_platform(key)
+    if not plat:
+        return True
+    raw = await get_system_setting(session, f"platform_enabled:{plat}", "true")
+    return str(raw).strip().lower() not in ("false", "0", "no", "off")
+
+
+async def set_platform_enabled(session: AsyncSession, platform: str, enabled: bool) -> bool:
+    """Enables or disables a specific platform dynamically."""
+    plat = (platform or "").lower()
+    if plat not in PLATFORM_CONTENT_TYPES:
+        return False
+    await set_system_setting(
+        session,
+        key=f"platform_enabled:{plat}",
+        value="true" if enabled else "false",
+        description=f"Enable/disable {plat} downloads"
+    )
+    return True
+
+
+async def get_all_platform_statuses(session: AsyncSession) -> Dict[str, bool]:
+    statuses: Dict[str, bool] = {}
+    for plat in PLATFORM_CONTENT_TYPES:
+        statuses[plat] = await is_platform_enabled(session, plat)
+    return statuses
+
+
+async def get_platform_stats(session: AsyncSession) -> Dict[str, Any]:
+    """Returns exact download counts and percentage shares grouped by platform."""
+    stmt = select(Download.content_type, func.count(Download.id)).group_by(Download.content_type)
+    res = await session.execute(stmt)
+    counts_by_plat: Dict[str, int] = {plat: 0 for plat in PLATFORM_CONTENT_TYPES}
+    other_count = 0
+    total = 0
+
+    for ctype, cnt in res.all():
+        total += cnt
+        plat = content_type_to_platform(ctype)
+        if plat:
+            counts_by_plat[plat] += cnt
+        else:
+            other_count += cnt
+
+    percentages: Dict[str, float] = {}
+    for plat in PLATFORM_CONTENT_TYPES:
+        percentages[plat] = round((counts_by_plat[plat] / total) * 100, 1) if total > 0 else 0.0
+
+    return {
+        "total": total,
+        "counts": counts_by_plat,
+        "percentages": percentages,
+        "other": other_count,
+    }
+
+
 async def get_downloads_categorized(
     session: AsyncSession,
     content_type: Optional[str] = None,
@@ -488,7 +574,9 @@ async def get_downloads_categorized(
 ) -> Tuple[List[Download], int]:
     base_cond = []
     if content_type and content_type != "all":
-        if content_type == "post":
+        if content_type in PLATFORM_CONTENT_TYPES:
+            base_cond.append(Download.content_type.in_(PLATFORM_CONTENT_TYPES[content_type]))
+        elif content_type == "post":
             base_cond.append(Download.content_type.in_(["post", "carousel", "pinterest", "reddit"]))
         elif content_type == "reel":
             base_cond.append(Download.content_type.in_(["reel", "tiktok"]))
@@ -607,9 +695,58 @@ async def get_or_create_group(session: AsyncSession, group_id: int, title: Optio
         if title and grp.title != title:
             grp.title = title
         return grp
-    grp = Group(group_id=group_id, title=title, is_active=True)
+    grp = Group(group_id=group_id, title=title, is_active=True, clean_mode=True, show_buttons=False)
     session.add(grp)
+    await session.flush()
     return grp
+
+
+async def get_group_settings(session: AsyncSession, group_id: int) -> Dict[str, Any]:
+    stmt = select(Group).where(Group.group_id == group_id)
+    grp = (await session.execute(stmt)).scalar_one_or_none()
+    if not grp:
+        return {
+            "group_id": group_id,
+            "title": None,
+            "is_active": True,
+            "clean_mode": True,
+            "show_buttons": False,
+            "download_count": 0,
+        }
+    return {
+        "group_id": grp.group_id,
+        "title": grp.title,
+        "is_active": bool(grp.is_active),
+        "clean_mode": bool(grp.clean_mode) if grp.clean_mode is not None else True,
+        "show_buttons": bool(grp.show_buttons) if grp.show_buttons is not None else False,
+        "download_count": grp.download_count or 0,
+    }
+
+
+async def update_group_settings(
+    session: AsyncSession,
+    group_id: int,
+    title: Optional[str] = None,
+    is_active: Optional[bool] = None,
+    clean_mode: Optional[bool] = None,
+    show_buttons: Optional[bool] = None,
+) -> Group:
+    grp = await get_or_create_group(session, group_id, title=title)
+    if is_active is not None:
+        grp.is_active = is_active
+    if clean_mode is not None:
+        grp.clean_mode = clean_mode
+    if show_buttons is not None:
+        grp.show_buttons = show_buttons
+    await session.flush()
+    return grp
+
+
+async def increment_group_download(session: AsyncSession, group_id: int) -> None:
+    stmt = update(Group).where(Group.group_id == group_id).values(
+        download_count=func.coalesce(Group.download_count, 0) + 1
+    )
+    await session.execute(stmt)
 
 
 async def is_group_active(session: AsyncSession, group_id: int) -> bool:

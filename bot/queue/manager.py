@@ -188,6 +188,8 @@ class DownloadQueueManager:
                             file_id=first_file_id,
                             caption=cached.caption
                         )
+                        if job.is_group:
+                            await crud.increment_group_download(session, job.chat_id)
                         await self._notify_completed(job)
                         return
 
@@ -231,6 +233,8 @@ class DownloadQueueManager:
                             file_id=first_file_id,
                             caption=cached.caption
                         )
+                        if job.is_group:
+                            await crud.increment_group_download(session, job.chat_id)
                         await self._notify_completed(job)
                         return
                 # No cache hit after wait (primary downloader may have failed) - proceed to download ourselves
@@ -350,6 +354,8 @@ class DownloadQueueManager:
                     file_size=total_size,
                     caption=result.caption
                 )
+                if job.is_group:
+                    await crud.increment_group_download(session, job.chat_id)
 
             await self._notify_completed(job)
 
@@ -385,6 +391,10 @@ class DownloadQueueManager:
         is_file: bool = False,
         target_shortcode: Optional[str] = None
     ) -> Optional[InlineKeyboardMarkup]:
+        # In groups, respect per-group show_buttons / clean_mode settings (no cluttered share buttons!)
+        if getattr(job, 'is_group', False) and not getattr(job, 'show_buttons', False):
+            return None
+
         rows = []
         if has_audio:
             rows.append([
@@ -434,9 +444,9 @@ class DownloadQueueManager:
                 )
             ])
 
-        # Smart Share / Referral Link Button
+        # Smart Share / Referral Link Button (private chats only)
         bot_username = settings.BOT_USERNAME
-        if bot_username:
+        if bot_username and not getattr(job, 'is_group', False):
             ref_link = f"https://t.me/{bot_username}?start=ref_{job.user_id}"
             share_text = "دانلود هوشمند و رایگان از اینستاگرام، تیک‌تاک، اسپاتیفای، پینترست، ساندکلود و ردیت با ربات دانلودچی 🚀"
             share_url = f"https://t.me/share/url?url={ref_link}&text={urllib.parse.quote(share_text)}"
@@ -805,13 +815,13 @@ class DownloadQueueManager:
             refund_amount = getattr(job, 'quota_cost', 1)
             await crud.refund_download_quota(session, job.user_id, amount=refund_amount)
 
-        if self.bot and job.status_message_id:
+        if self.bot:
             try:
                 specific_keywords = (
                     "پروفایل", "کوکی", "اکانت", "صدا", "محدود", "استوری",
                     "هایلایت", "خصوصی", "یافت نشد", "حجم", "زمان دانلود",
                     "اسپاتیفای", "تک‌آهنگ", "آهنگ", "تیک‌تاک", "پینترست",
-                    "ساندکلود", "ردیت", "نامعتبر"
+                    "ساندکلود", "ردیت", "نامعتبر", "غیرفعال"
                 )
                 if error_text and any(kw in error_text for kw in specific_keywords):
                     clean_err = strip_md(error_text)
@@ -822,17 +832,24 @@ class DownloadQueueManager:
                         "دلایل احتمالی:\n"
                         "• لینک نامعتبر یا اشتباه است.\n"
                         "• پیج مورد نظر خصوصی (Private) است.\n"
-                        "• محتوا حذف شده یا اینستاگرام موقتاً پاسخ نمی‌دهد.\n\n"
+                        "• محتوا حذف شده یا سرور منبع موقتاً پاسخ نمی‌دهد.\n\n"
                         "💰 سهمیه شما کسر نشد (برگشت داده شد)."
                     )
-                await self.bot.edit_message_text(
-                    chat_id=job.chat_id,
-                    message_id=job.status_message_id,
-                    text=fail_msg,
-                    parse_mode=None
-                )
+                if job.status_message_id:
+                    await self.bot.edit_message_text(
+                        chat_id=job.chat_id,
+                        message_id=job.status_message_id,
+                        text=fail_msg,
+                        parse_mode=None
+                    )
+                elif not getattr(job, 'clean_mode', False):
+                    await self.bot.send_message(
+                        chat_id=job.chat_id,
+                        text=fail_msg,
+                        parse_mode=None
+                    )
             except Exception as e:
-                logger.warning(f"Failed to edit failure message: {e}")
+                logger.warning(f"Failed to send/edit failure message: {e}")
 
 
 queue_manager = DownloadQueueManager()

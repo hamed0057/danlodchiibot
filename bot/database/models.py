@@ -106,6 +106,8 @@ class Group(Base):
     group_id = Column(BigInteger, unique=True, nullable=False, index=True)
     title = Column(String(255), nullable=True)
     is_active = Column(Boolean, default=True, index=True)
+    clean_mode = Column(Boolean, default=True, nullable=False)
+    show_buttons = Column(Boolean, default=False, nullable=False)
     joined_at = Column(DateTime, default=utc_now)
     download_count = Column(Integer, default=0)
 

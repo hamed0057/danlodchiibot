@@ -3,7 +3,6 @@ import html
 import io
 import logging
 from datetime import datetime
-from typing import Optional
 
 from aiogram import Router, F, Bot
 from aiogram.types import (
@@ -15,6 +14,7 @@ from bot.config import settings
 from bot.database.session import get_db_session
 from bot.database import crud
 from bot.database.models import Download
+from bot.utils.keyboards import ikb_btn
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,12 @@ def is_admin(user_id: int) -> bool:
 
 TYPE_LABELS = {
     "all": "🌐 همه",
+    "instagram": "📸 اینستاگرام",
+    "tiktok": "🎵 تیک‌تاک",
+    "spotify": "🎧 اسپاتیفای",
+    "pinterest": "📌 پینترست",
+    "soundcloud": "☁️ ساندکلود",
+    "reddit": "👽 ردیت",
     "reel": "🎬 ریلز",
     "post": "🖼 پست",
     "story": "📸 استوری",
@@ -51,59 +57,111 @@ TYPE_MAP = {
 }
 
 
-def build_filter_keyboard(current_type: str, current_page: int, total_pages: int) -> InlineKeyboardMarkup:
-    # Filter buttons row
-    filter_row1 = [
-        InlineKeyboardButton(
-            text=f"{'🔘' if current_type == 'all' else '⚪'} همه",
-            callback_data="admin_dl_filter:all:0"
-        ),
-        InlineKeyboardButton(
-            text=f"{'🔘' if current_type == 'reel' else '🎬'} ریلز",
-            callback_data="admin_dl_filter:reel:0"
-        ),
-        InlineKeyboardButton(
-            text=f"{'🔘' if current_type == 'post' else '🖼'} پست",
-            callback_data="admin_dl_filter:post:0"
-        ),
-    ]
-    filter_row2 = [
-        InlineKeyboardButton(
-            text=f"{'🔘' if current_type == 'story' else '📸'} استوری",
-            callback_data="admin_dl_filter:story:0"
-        ),
-        InlineKeyboardButton(
-            text=f"{'🔘' if current_type == 'profile' else '👤'} پروفایل",
-            callback_data="admin_dl_filter:profile:0"
-        ),
-        InlineKeyboardButton(
-            text=f"{'🔘' if current_type == 'audio' else '🎵'} صوت",
-            callback_data="admin_dl_filter:audio:0"
-        ),
-    ]
+async def _render_platforms_panel(callback: CallbackQuery):
+    async with get_db_session() as session:
+        statuses = await crud.get_all_platform_statuses(session)
+        pstats = await crud.get_platform_stats(session)
 
-    # Pagination buttons
+    total = pstats["total"]
+    lines = [
+        "🌐 <b>مدیریت و آمار تفکیک‌شده پلتفرم‌ها</b>\n",
+        f"📦 کل دانلودهای ثبت‌شده: <b>{total}</b>\n",
+    ]
+    rows = []
+    plat_keys = list(crud.PLATFORM_CONTENT_TYPES.keys())
+    for plat in plat_keys:
+        emoji, label = crud.PLATFORM_META[plat]
+        enabled = statuses.get(plat, True)
+        cnt = pstats["counts"].get(plat, 0)
+        pct = pstats["percentages"].get(plat, 0.0)
+        badge = "🟢 فعال" if enabled else "🔴 غیرفعال"
+        lines.append(f"{emoji} <b>{label}:</b> {cnt} ({pct}%) — {badge}")
+        rows.append([
+            ikb_btn(
+                text=f"{emoji} {label}: {'🟢 فعال' if enabled else '🔴 غیرفعال'} ({pct}%)",
+                callback_data=f"admin_plat_toggle:{plat}",
+                style="success" if enabled else "danger",
+            )
+        ])
+
+    lines.append("\n💡 <i>با لمس هر پلتفرم، می‌توانید دانلود آن را فوراً خاموش یا روشن کنید.</i>")
+    rows.append([
+        ikb_btn(text="📂 آرشیو دانلودها", callback_data="admin_downloads", style="primary"),
+        ikb_btn(text="🔙 منوی ادمین", callback_data="admin_menu"),
+    ])
+
+    await callback.message.edit_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "admin_platforms")
+async def cb_admin_platforms(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ دسترسی غیرمجاز.", show_alert=True)
+        return
+    await _render_platforms_panel(callback)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin_plat_toggle:"))
+async def cb_admin_plat_toggle(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("⛔ دسترسی غیرمجاز.", show_alert=True)
+        return
+    plat = callback.data.split(":", 1)[1]
+    if plat not in crud.PLATFORM_CONTENT_TYPES:
+        await callback.answer("پلتفرم نامعتبر.", show_alert=True)
+        return
+    async with get_db_session() as session:
+        curr = await crud.is_platform_enabled(session, plat)
+        new_val = not curr
+        await crud.set_platform_enabled(session, plat, new_val)
+    _, label = crud.PLATFORM_META[plat]
+    await callback.answer(f"{label} {'فعال ✅' if new_val else 'غیرفعال ⛔'} شد.", show_alert=True)
+    await _render_platforms_panel(callback)
+
+
+def build_filter_keyboard(current_type: str, current_page: int, total_pages: int) -> InlineKeyboardMarkup:
+    def _fbtn(key: str, text: str) -> InlineKeyboardButton:
+        is_sel = (current_type == key)
+        return ikb_btn(
+            text=f"✓ {text}" if is_sel else text,
+            callback_data=f"admin_dl_filter:{key}:0",
+            style="primary" if is_sel else None,
+        )
+
+    filter_row1 = [_fbtn("all", "همه"), _fbtn("instagram", "اینستاگرام"), _fbtn("tiktok", "تیک‌تاک")]
+    filter_row2 = [_fbtn("spotify", "اسپاتیفای"), _fbtn("pinterest", "پینترست"), _fbtn("soundcloud", "ساندکلود")]
+    filter_row3 = [_fbtn("reddit", "ردیت"), _fbtn("story", "استوری"), _fbtn("profile", "پروفایل")]
+
     nav_row = []
     if current_page > 0:
         nav_row.append(
-            InlineKeyboardButton(text="◀️ صفحه قبل", callback_data=f"admin_dl_page:{current_type}:{current_page - 1}")
+            ikb_btn(text="◀️ صفحه قبل", callback_data=f"admin_dl_page:{current_type}:{current_page - 1}")
         )
     nav_row.append(
-        InlineKeyboardButton(text=f"📄 {current_page + 1} از {max(1, total_pages)}", callback_data="noop")
+        ikb_btn(text=f"📄 {current_page + 1} از {max(1, total_pages)}", callback_data="noop")
     )
     if current_page < total_pages - 1:
         nav_row.append(
-            InlineKeyboardButton(text="صفحه بعد ▶️", callback_data=f"admin_dl_page:{current_type}:{current_page + 1}")
+            ikb_btn(text="صفحه بعد ▶️", callback_data=f"admin_dl_page:{current_type}:{current_page + 1}")
         )
 
+    manage_row = [
+        ikb_btn(text="🌐 مدیریت پلتفرم‌ها", callback_data="admin_platforms", style="success"),
+        ikb_btn(text="📊 خروجی CSV", callback_data="export_downloads_csv"),
+    ]
     bottom_row = [
-        InlineKeyboardButton(text="📊 دانلود خروجی کامل (CSV)", callback_data="export_downloads_csv"),
-        InlineKeyboardButton(text="🔙 منوی ادمین", callback_data="admin_menu")
+        ikb_btn(text="🔙 منوی ادمین", callback_data="admin_menu")
     ]
 
-    keyboard = [filter_row1, filter_row2]
+    keyboard = [filter_row1, filter_row2, filter_row3]
     if total_pages > 1 or current_page > 0:
         keyboard.append(nav_row)
+    keyboard.append(manage_row)
     keyboard.append(bottom_row)
 
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
@@ -148,14 +206,19 @@ async def render_downloads_page(callback: CallbackQuery, content_type: str = "al
         downloads, total_count = await crud.get_downloads_categorized(
             session, content_type=content_type, limit=limit, offset=offset
         )
-        summary = await crud.get_downloads_summary(session)
+        pstats = await crud.get_platform_stats(session)
 
     total_pages = max(1, (total_count + limit - 1) // limit)
     current_label = TYPE_LABELS.get(content_type, content_type)
 
+    c = pstats["counts"]
+    p = pstats["percentages"]
     header = (
-        "📂 <b>آرشیو دانلودهای کاربران</b>\n\n"
-        f"📊 <b>آمار:</b> کل: <b>{summary['total']}</b> | 🎬 <b>{summary['reel']}</b> | 🖼 <b>{summary['post']}</b> | 📸 <b>{summary['story']}</b> | 👤 <b>{summary['profile']}</b> | 🎵 <b>{summary['audio']}</b>\n"
+        "📂 <b>آرشیو و آمار تفکیک‌شده دانلودها</b>\n\n"
+        f"📦 کل: <b>{pstats['total']}</b>\n"
+        f"📸 اینستا: <b>{c['instagram']}</b> ({p['instagram']}%) • 🎵 تیک‌تاک: <b>{c['tiktok']}</b> ({p['tiktok']}%)\n"
+        f"🎧 اسپاتیفای: <b>{c['spotify']}</b> ({p['spotify']}%) • ☁️ ساندکلود: <b>{c['soundcloud']}</b> ({p['soundcloud']}%)\n"
+        f"📌 پینترست: <b>{c['pinterest']}</b> ({p['pinterest']}%) • 👽 ردیت: <b>{c['reddit']}</b> ({p['reddit']}%)\n\n"
         f"🔍 <b>فیلتر:</b> {current_label} ({total_count} مورد)\n"
         "──────────────────────\n"
     )
@@ -183,7 +246,9 @@ async def render_downloads_page(callback: CallbackQuery, content_type: str = "al
                 time_str = "-"
 
             clean_url = html.escape(dl.url)
-            link_html = f'<a href="{clean_url}">مشاهده در اینستاگرام ↗️</a>'
+            plat = crud.content_type_to_platform(dl.content_type)
+            plat_label = crud.PLATFORM_META[plat][1] if plat in crud.PLATFORM_META else "منبع"
+            link_html = f'<a href="{clean_url}">مشاهده در {plat_label} ↗️</a>'
 
             card = (
                 f"🔹 <b>#{dl.id}</b> {type_icon} <b>{type_name}</b> {status_icon}{size_badge}\n"
@@ -192,10 +257,9 @@ async def render_downloads_page(callback: CallbackQuery, content_type: str = "al
             )
             items_text.append(card)
 
-            # If it has a cached file_id, offer direct sending button
             if dl.file_id:
                 direct_file_buttons.append(
-                    InlineKeyboardButton(
+                    ikb_btn(
                         text=f"📥 فایل #{dl.id}",
                         callback_data=f"admin_dl_get:{dl.id}"
                     )
@@ -204,12 +268,11 @@ async def render_downloads_page(callback: CallbackQuery, content_type: str = "al
     full_text = header + "\n\n".join(items_text)
     kb = build_filter_keyboard(current_type=content_type, current_page=page, total_pages=total_pages)
 
-    # Insert direct file buttons before navigation if available (2 per row)
     if direct_file_buttons:
         grouped = [direct_file_buttons[i:i + 2] for i in range(0, len(direct_file_buttons), 2)]
         new_keyboard = list(kb.inline_keyboard)
         for g in reversed(grouped):
-            new_keyboard.insert(-1, g)
+            new_keyboard.insert(-2, g)
         kb = InlineKeyboardMarkup(inline_keyboard=new_keyboard)
 
     await callback.message.edit_text(full_text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
@@ -241,14 +304,13 @@ async def cb_admin_dl_get_file(callback: CallbackQuery, bot: Bot):
 
     try:
         ctype = dl.content_type.lower()
-        if ctype in ("reel", "video"):
+        if ctype in ("reel", "video", "tiktok", "reddit"):
             await bot.send_video(chat_id=callback.from_user.id, video=dl.file_id, caption=caption)
-        elif ctype in ("photo", "profile", "story_photo"):
+        elif ctype in ("photo", "profile", "story_photo", "pinterest"):
             await bot.send_photo(chat_id=callback.from_user.id, photo=dl.file_id, caption=caption)
-        elif ctype == "audio":
+        elif ctype in ("audio", "spotify", "soundcloud", "music"):
             await bot.send_audio(chat_id=callback.from_user.id, audio=dl.file_id, caption=caption)
         else:
-            # General document fallback
             await bot.send_document(chat_id=callback.from_user.id, document=dl.file_id, caption=caption)
     except Exception as e:
         logger.error(f"Failed to send cached file #{dl.id} to admin: {e}")
@@ -267,13 +329,12 @@ async def cb_export_downloads_csv(callback: CallbackQuery, bot: Bot):
         async with get_db_session() as session:
             downloads = await crud.get_all_downloads_for_export(session, limit=5000)
 
-        # Build CSV in memory with UTF-8 BOM so Excel opens it cleanly with Persian characters
         output = io.StringIO()
-        output.write('\ufeff')  # UTF-8 BOM for Excel Persian display
+        output.write('\ufeff')
         writer = csv.writer(output)
 
         writer.writerow([
-            "Download_ID", "User_ID", "Content_Type", "Status",
+            "Download_ID", "User_ID", "Platform", "Content_Type", "Status",
             "Shortcode", "URL", "File_Size_Bytes", "File_ID",
             "Created_At", "Completed_At", "Error_Message"
         ])
@@ -282,6 +343,7 @@ async def cb_export_downloads_csv(callback: CallbackQuery, bot: Bot):
             writer.writerow([
                 dl.id,
                 dl.user_id,
+                crud.content_type_to_platform(dl.content_type) or "other",
                 dl.content_type,
                 dl.status,
                 dl.shortcode or "",
@@ -303,8 +365,7 @@ async def cb_export_downloads_csv(callback: CallbackQuery, bot: Bot):
             "📊 **گزارش جامع تمام دانلودهای کاربران (CSV)**\n\n"
             f"📅 تاریخ تهیه: `{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`\n"
             f"📦 تعداد کل رکوردهای گزارش: **{len(downloads)} ردیف**\n\n"
-            "💡 این فایل شامل شناسه کاربر، نوع محتوا، وضعیت، تمام لینک‌های دانلود اینستاگرام و شناسه‌های فایل تلگرام است. "
-            "می‌توانید آن را با اکسل یا هر نرم‌افزار آماری باز کنید."
+            "💡 شامل پلتفرم، شناسه کاربر، نوع محتوا، وضعیت، لینک و شناسه فایل تلگرام."
         )
 
         await bot.send_document(

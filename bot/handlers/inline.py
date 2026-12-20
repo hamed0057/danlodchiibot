@@ -215,7 +215,25 @@ async def inline_query_handler(inline_query: InlineQuery):
         content_type, shortcode = parse_supported_url(explicit_url)
         results = []
 
-        # 2a. Check MediaCache for instant direct delivery
+        # 2a. Respect per-platform admin toggle
+        plat_key = crud.content_type_to_platform(content_type)
+        async with get_db_session() as session:
+            if plat_key and not await crud.is_platform_enabled(session, plat_key):
+                _, p_label = crud.PLATFORM_META.get(plat_key, ("🌐", plat_key))
+                await inline_query.answer([
+                    InlineQueryResultArticle(
+                        id=hashlib.md5(f"off_{plat_key}".encode()).hexdigest(),
+                        title=f"⛔ دانلود از {p_label} موقتاً غیرفعال است",
+                        description="مدیر ربات این پلتفرم را موقتاً غیرفعال کرده است.",
+                        input_message_content=InputTextMessageContent(
+                            message_text=f"⚠️ دانلود از **{p_label}** موقتاً غیرفعال است.",
+                            parse_mode="Markdown"
+                        ),
+                    )
+                ], cache_time=10, is_personal=True)
+                return
+
+        # 2b. Check MediaCache for instant direct delivery
         async with get_db_session() as session:
             cached = None
             cache_key = shortcode or explicit_url
@@ -316,7 +334,13 @@ async def inline_query_handler(inline_query: InlineQuery):
         ))
 
     # Live Music Catalog Search (triggered for song names — e.g. "shadmehr taghdir", "blinding lights")
-    if not is_explicit_at and len(cleaned) >= 3:
+    spotify_enabled = True
+    try:
+        async with get_db_session() as session:
+            spotify_enabled = await crud.is_platform_enabled(session, "spotify")
+    except Exception:
+        pass
+    if spotify_enabled and not is_explicit_at and len(cleaned) >= 3:
         tracks = await spotify_downloader.search_music_catalog(cleaned, limit=5)
         for tr in tracks:
             tid = tr["track_id"]

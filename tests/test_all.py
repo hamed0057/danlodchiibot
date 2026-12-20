@@ -620,7 +620,7 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
         """Test smart auto-detection for all 6 platforms, colored buttons, and inline token store."""
         from bot.downloader.extractor import extract_supported_url, parse_supported_url
         from bot.utils.keyboards import (
-            get_main_keyboard, get_welcome_inline_keyboard,
+            get_main_keyboard, get_help_inline_keyboard,
             get_platforms_keyboard, get_admin_main_keyboard, _HAS_IKB_STYLE
         )
         from bot.handlers.inline import register_inline_url, resolve_inline_token
@@ -655,19 +655,87 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(tok), 12)
         self.assertEqual(resolve_inline_token(tok), long_sc_url)
 
-        # Colored keyboards build cleanly with native Telegram Bot API styles
+        # Colored keyboards build cleanly with simplified 2x3 main menu & help inline bar
         main_kb = get_main_keyboard()
-        welcome_kb = get_welcome_inline_keyboard("testbot")
+        help_kb = get_help_inline_keyboard()
         plat_kb = get_platforms_keyboard("tiktok")
         admin_kb = get_admin_main_keyboard()
-        self.assertGreaterEqual(len(main_kb.keyboard), 3)
-        self.assertGreaterEqual(len(welcome_kb.inline_keyboard), 2)
-        self.assertGreaterEqual(len(plat_kb.inline_keyboard), 4)
-        self.assertGreaterEqual(len(admin_kb.inline_keyboard), 7)
+        self.assertEqual(len(main_kb.keyboard), 3)
+        self.assertEqual(sum(len(r) for r in main_kb.keyboard), 6)
+        self.assertGreaterEqual(len(help_kb.inline_keyboard), 2)
+        self.assertGreaterEqual(len(plat_kb.inline_keyboard), 3)
+        self.assertGreaterEqual(len(admin_kb.inline_keyboard), 8)
         if _HAS_IKB_STYLE:
-            styles = [b.style for row in welcome_kb.inline_keyboard for b in row if getattr(b, "style", None)]
+            styles = [b.style for row in help_kb.inline_keyboard for b in row if getattr(b, "style", None)]
             self.assertIn("primary", styles)
             self.assertIn("success", styles)
+
+    async def test_13_platform_controls_group_settings_and_cleanup(self):
+        """Test per-platform toggles/stats, per-group settings, and stale disk cleanup."""
+        import os
+        import random
+        import tempfile
+        import time
+        from pathlib import Path
+        from bot.services.cleanup import cleanup_downloads_dir
+
+        async with get_db_session() as session:
+            # 1. Platform toggle ON/OFF
+            await crud.set_platform_enabled(session, "reddit", False)
+            self.assertFalse(await crud.is_platform_enabled(session, "reddit"))
+            await crud.set_platform_enabled(session, "reddit", True)
+            self.assertTrue(await crud.is_platform_enabled(session, "reddit"))
+            self.assertEqual(crud.content_type_to_platform("tiktok"), "tiktok")
+            self.assertEqual(crud.content_type_to_platform("reel"), "instagram")
+            self.assertEqual(crud.content_type_to_platform("music"), "spotify")
+
+            # 2. Platform stats & percentages sum sanity
+            pstats = await crud.get_platform_stats(session)
+            self.assertIn("counts", pstats)
+            self.assertIn("percentages", pstats)
+            for plat in crud.PLATFORM_CONTENT_TYPES:
+                self.assertIn(plat, pstats["counts"])
+                self.assertIn(plat, pstats["percentages"])
+
+            # 3. Real per-group settings & download counter
+            gid = -random.randint(100000000, 999999999)
+            await crud.get_or_create_group(session, gid, title="Test Group")
+            gs = await crud.get_group_settings(session, gid)
+            self.assertTrue(gs["is_active"])
+            self.assertTrue(gs["clean_mode"])
+            self.assertFalse(gs["show_buttons"])
+
+            await crud.update_group_settings(session, gid, is_active=False, clean_mode=False, show_buttons=True)
+            gs2 = await crud.get_group_settings(session, gid)
+            self.assertFalse(gs2["is_active"])
+            self.assertFalse(gs2["clean_mode"])
+            self.assertTrue(gs2["show_buttons"])
+
+            await crud.increment_group_download(session, gid)
+            gs3 = await crud.get_group_settings(session, gid)
+            self.assertEqual(gs3["download_count"], 1)
+
+        # 4. Stale disk cleanup removes old dirs/files and spares fresh ones
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            old_dir = tpath / "job_old"
+            old_dir.mkdir()
+            old_file = old_dir / "leftover.mp4"
+            old_file.write_bytes(b"x" * 2048)
+            old_ts = time.time() - 7200
+            os.utime(old_file, (old_ts, old_ts))
+            os.utime(old_dir, (old_ts, old_ts))
+
+            fresh_dir = tpath / "job_fresh"
+            fresh_dir.mkdir()
+            fresh_file = fresh_dir / "active.mp4"
+            fresh_file.write_bytes(b"y" * 1024)
+
+            removed, freed = cleanup_downloads_dir(target_dir=tpath, max_age_seconds=3600)
+            self.assertEqual(removed, 1)
+            self.assertGreaterEqual(freed, 2048)
+            self.assertFalse(old_dir.exists())
+            self.assertTrue(fresh_dir.exists())
 
 
 if __name__ == "__main__":

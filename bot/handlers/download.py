@@ -241,6 +241,36 @@ async def enqueue_download_url(
     if is_group and not settings.ALLOW_GROUP_DOWNLOADS:
         return False
 
+    # Check per-group auto-download / clean-mode settings & per-platform admin toggle BEFORE quota!
+    grp_clean_mode = False
+    grp_show_buttons = True
+    async with get_db_session() as pre_session:
+        if is_group:
+            try:
+                chat_obj = await bot.get_chat(chat_id)
+                chat_title = getattr(chat_obj, "title", None)
+            except Exception:
+                chat_title = None
+            await crud.get_or_create_group(pre_session, chat_id, title=chat_title)
+            gs = await crud.get_group_settings(pre_session, chat_id)
+            if not gs["is_active"]:
+                # Group admin disabled auto-download in this group; stay quiet!
+                return False
+            grp_clean_mode = gs["clean_mode"]
+            grp_show_buttons = gs["show_buttons"]
+
+        plat_key = crud.content_type_to_platform(content_type)
+        if plat_key and not await crud.is_platform_enabled(pre_session, plat_key):
+            if not (is_group and grp_clean_mode):
+                p_emoji, p_label = crud.PLATFORM_META.get(plat_key, ("🌐", plat_key))
+                await safe_send(
+                    bot,
+                    chat_id=chat_id,
+                    text=f"⚠️ دانلود از {p_emoji} **{p_label}** موقتاً توسط مدیر ربات غیرفعال شده است.\n\n💰 سهمیه‌ای از شما کسر نشد.",
+                    reply_to_message_id=reply_to_message_id,
+                )
+            return False
+
     # Stories & Highlights require a connected Instagram cookie account.
     # Check BEFORE consuming quota or queueing!
     if content_type in ('story', 'highlight') and not account_pool.has_connected_account():
@@ -435,12 +465,14 @@ async def enqueue_download_url(
             f"⏳ لطفاً چند لحظه منتظر بمانید، فایل با بهترین کیفیت ارسال می‌شود."
         )
 
-    status_msg = await safe_send(
-        bot,
-        chat_id=chat_id,
-        text=status_text,
-        reply_to_message_id=reply_to_message_id
-    )
+    status_msg = None
+    if not (is_group and grp_clean_mode):
+        status_msg = await safe_send(
+            bot,
+            chat_id=chat_id,
+            text=status_text,
+            reply_to_message_id=reply_to_message_id
+        )
 
     job = DownloadJob.create(
         user_id=user_id,
@@ -453,9 +485,11 @@ async def enqueue_download_url(
         media_format=user_settings.get('default_format', 'video'),
         quota_cost=quota_needed,
         send_as_file=user_settings.get('send_as_file', False),
-        include_caption=user_settings.get('include_caption', True)
+        include_caption=user_settings.get('include_caption', True),
+        clean_mode=(is_group and grp_clean_mode),
+        show_buttons=(grp_show_buttons if is_group else True)
     )
-    job.status_message_id = status_msg.message_id
+    job.status_message_id = status_msg.message_id if status_msg else None
     await queue_manager.enqueue_job(job)
     return True
 

@@ -57,6 +57,8 @@ async def init_db():
             "ALTER TABLE users ADD COLUMN include_caption BOOLEAN DEFAULT 1",
             "ALTER TABLE users ADD COLUMN default_format VARCHAR(20) DEFAULT 'video'",
             "ALTER TABLE downloads ADD COLUMN caption TEXT",
+            "ALTER TABLE groups ADD COLUMN clean_mode BOOLEAN DEFAULT 1",
+            "ALTER TABLE groups ADD COLUMN show_buttons BOOLEAN DEFAULT 0",
         ]
         for mig in migrations:
             try:

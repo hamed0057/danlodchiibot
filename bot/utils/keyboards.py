@@ -26,19 +26,18 @@ def ikb_btn(text: str, style: Optional[str] = None, **kwargs) -> InlineKeyboardB
 
 
 def get_main_keyboard(is_admin: bool = False) -> ReplyKeyboardMarkup:
-    """Clean, mobile-friendly, tastefully colored main menu with zero clipped labels."""
+    """Ultra-clean 2x3 main menu with zero duplicates or confusing clutter."""
     kb = [
         [
-            kb_btn("🌐 پلتفرم‌ها", style="primary"),
-            kb_btn("📸 ابزار اینستا"),
+            kb_btn("📸 ابزار اینستا", style="primary"),
+            kb_btn("👤 حساب من", style="success"),
         ],
         [
-            kb_btn("👤 حساب من", style="success"),
+            kb_btn("❓ راهنما"),
             kb_btn("⚙️ تنظیمات"),
         ],
         [
             kb_btn("📚 تاریخچه"),
-            kb_btn("❓ راهنما"),
             kb_btn("💬 پشتیبانی"),
         ],
     ]
@@ -51,18 +50,17 @@ def get_main_keyboard(is_admin: bool = False) -> ReplyKeyboardMarkup:
     )
 
 
-def get_welcome_inline_keyboard(bot_username: str) -> InlineKeyboardMarkup:
-    """Sleek, unclipped colored inline action bar attached directly to the /start hero card."""
-    rows = [
+def get_help_inline_keyboard() -> InlineKeyboardMarkup:
+    """Interactive action bar under Help: platform examples, inline music search, free quota."""
+    return InlineKeyboardMarkup(inline_keyboard=[
         [
-            ikb_btn("🔎 جستجوی آهنگ و لینک (اینلاین)", switch_inline_query_current_chat="", style="primary"),
+            ikb_btn("🌐 پلتفرم‌ها و نمونه لینک‌ها", callback_data="show_platforms", style="primary"),
         ],
         [
-            ikb_btn("🌐 نمونه لینک‌ها", callback_data="show_platforms"),
-            ikb_btn("🎁 سهمیه رایگان", callback_data="acc_referral", style="success"),
+            ikb_btn("🔎 جستجوی آهنگ", switch_inline_query_current_chat="", style="success"),
+            ikb_btn("🎁 سهمیه رایگان", callback_data="acc_referral"),
         ],
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    ])
 
 
 def get_platforms_keyboard(active_tab: str = "all") -> InlineKeyboardMarkup:
@@ -79,12 +77,14 @@ def get_platforms_keyboard(active_tab: str = "all") -> InlineKeyboardMarkup:
         [_tab("instagram", "اینستاگرام"), _tab("tiktok", "تیک‌تاک"), _tab("spotify", "اسپاتیفای")],
         [_tab("pinterest", "پینترست"), _tab("soundcloud", "ساندکلود"), _tab("reddit", "ردیت")],
         [
-            ikb_btn("🔎 جستجوی اینلاین موزیک و لینک", switch_inline_query_current_chat="", style="success"),
-        ],
-        [
-            ikb_btn("📋 نمای کلی همه پلتفرم‌ها", callback_data="plat_tab:all", style="primary" if active_tab == "all" else None),
+            ikb_btn("🔎 جستجوی اینلاین", switch_inline_query_current_chat="", style="success"),
+            ikb_btn("🔙 راهنما", callback_data="open_help"),
         ],
     ]
+    if active_tab != "all":
+        rows.append([
+            ikb_btn("📋 نمای کلی همه پلتفرم‌ها", callback_data="plat_tab:all", style="primary"),
+        ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -222,10 +222,11 @@ def get_admin_main_keyboard() -> InlineKeyboardMarkup:
             ikb_btn("📂 آرشیو دانلود", callback_data="admin_downloads")
         ],
         [
-            ikb_btn("📦 بکاپ و بازیابی", callback_data="admin_backup", style="success"),
+            ikb_btn("🌐 مدیریت پلتفرم‌ها", callback_data="admin_platforms", style="primary"),
             ikb_btn("🖥️ وضعیت سرور", callback_data="admin_monitoring")
         ],
         [
+            ikb_btn("📦 بکاپ و بازیابی", callback_data="admin_backup", style="success"),
             ikb_btn("❌ بستن پنل", callback_data="admin_close", style="danger")
         ]
     ]

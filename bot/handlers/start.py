@@ -16,7 +16,7 @@ from bot.downloader.instagram import NO_ACCOUNT_STORIES_MSG
 from bot.utils.keyboards import (
     get_main_keyboard, get_admin_reply_keyboard, get_referral_keyboard,
     get_account_menu_keyboard, get_admin_main_keyboard,
-    get_welcome_inline_keyboard, get_platforms_keyboard, get_ig_tools_keyboard,
+    get_help_inline_keyboard, get_platforms_keyboard, get_ig_tools_keyboard,
     ikb_btn
 )
 from bot.utils.messages import (
@@ -157,14 +157,8 @@ async def cmd_start(message: Message, state: FSMContext):
     safe_name = safe_md(message.from_user.first_name or "دوست")
     await safe_answer(
         message,
-        f"👋 سلام **{safe_name}** عزیز! به **دانلودچی** خوش آمدید.",
-        reply_markup=get_main_keyboard(),
-        disable_web_page_preview=True
-    )
-    await safe_answer(
-        message,
         get_start_message(safe_name),
-        reply_markup=get_welcome_inline_keyboard(settings.BOT_USERNAME),
+        reply_markup=get_main_keyboard(),
         disable_web_page_preview=True
     )
 
@@ -540,9 +534,22 @@ async def cb_show_referral_from_btn(callback: CallbackQuery):
 async def btn_help(message: Message, state: FSMContext = None):
     if state:
         await state.clear()
-    is_adm = settings.is_admin(message.from_user.id)
-    reply_kb = get_admin_reply_keyboard() if is_adm else get_main_keyboard()
-    await safe_answer(message, get_help_message(settings.BOT_USERNAME), reply_markup=reply_kb, disable_web_page_preview=True)
+    await safe_answer(
+        message,
+        get_help_message(settings.BOT_USERNAME),
+        reply_markup=get_help_inline_keyboard(),
+        disable_web_page_preview=True
+    )
+
+
+@router.callback_query(F.data == "open_help")
+async def cb_open_help(callback: CallbackQuery):
+    text = get_help_message(settings.BOT_USERNAME)
+    kb = get_help_inline_keyboard()
+    res = await safe_edit(callback.message, text, reply_markup=kb, disable_web_page_preview=True)
+    if not res:
+        await safe_answer(callback.message, text, reply_markup=kb, disable_web_page_preview=True)
+    await callback.answer()
 
 
 

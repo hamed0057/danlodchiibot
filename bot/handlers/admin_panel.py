@@ -8,9 +8,10 @@ from aiogram.fsm.context import FSMContext
 from bot.config import settings
 from bot.database.session import get_db_session
 from bot.database import crud
-from bot.utils.keyboards import get_admin_main_keyboard, get_admin_reply_keyboard, get_main_keyboard
+from bot.utils.keyboards import get_admin_main_keyboard, get_admin_reply_keyboard, get_main_keyboard, ikb_btn
 from bot.queue.manager import queue_manager
 from bot.downloader.account_pool import account_pool
+from bot.services.cleanup import cleanup_service, get_downloads_dir_stats
 
 router = Router(name="admin_panel_router")
 
@@ -26,6 +27,7 @@ router.callback_query.filter(is_admin_filter)
 async def get_dashboard_text() -> str:
     async with get_db_session() as session:
         stats = await crud.get_dashboard_stats(session)
+        pstats = await crud.get_platform_stats(session)
 
     # Server hardware metrics
     cpu_usage = psutil.cpu_percent(interval=0.1)
@@ -39,6 +41,9 @@ async def get_dashboard_text() -> str:
     size_mb = stats['total_bytes'] / (1024 * 1024)
     size_str = f"{size_mb:.1f} MB" if size_mb < 1024 else f"{(size_mb/1024):.2f} GB"
 
+    pc = pstats["counts"]
+    pp = pstats["percentages"]
+
     return (
         "📊 **داشبورد آمار و وضعیت سیستم**\n\n"
         "👥 **آمار کاربران:**\n"
@@ -51,6 +56,10 @@ async def get_dashboard_text() -> str:
         f"• دانلودهای امروز: **{stats['today_downloads']}**\n"
         f"• موفق: **{stats['success_downloads']}** | ناموفق: **{stats['failed_downloads']}**\n"
         f"• حجم کل پردازش‌شده: **{size_str}**\n\n"
+        "🌐 **سهم پلتفرم‌ها:**\n"
+        f"• 📸 اینستا: **{pc['instagram']}** ({pp['instagram']}%) | 🎵 تیک‌تاک: **{pc['tiktok']}** ({pp['tiktok']}%)\n"
+        f"• 🎧 اسپاتیفای: **{pc['spotify']}** ({pp['spotify']}%) | ☁️ ساندکلود: **{pc['soundcloud']}** ({pp['soundcloud']}%)\n"
+        f"• 📌 پینترست: **{pc['pinterest']}** ({pp['pinterest']}%) | 👽 ردیت: **{pc['reddit']}** ({pp['reddit']}%)\n\n"
         "⚡ **وضعیت صف و ورکرها:**\n"
         f"• تعداد کارگران فعال: **{worker_count}**\n"
         f"• در صف انتظار: **{queue_size}**\n"
@@ -66,17 +75,24 @@ def get_monitoring_text() -> str:
     cpu = psutil.cpu_percent(interval=0.1)
     ram = psutil.virtual_memory()
     disk = psutil.disk_usage('/')
+    tmp_count, tmp_bytes = get_downloads_dir_stats()
+    tmp_mb = tmp_bytes / (1024 * 1024)
+    last_clean = (
+        f"{cleanup_service.last_run_at.strftime('%H:%M:%S')} ({cleanup_service.last_removed_count} مورد)"
+        if cleanup_service.last_run_at else "هنوز اجرا نشده"
+    )
     return (
         "🖥️ **وضعیت سرویس‌ها و مانیتورینگ سرور:**\n\n"
         "🟢 **Telegram Bot:** در حال اجرا (Active)\n"
         "🟢 **Database:** متصل و آنلاین (SQLite)\n"
         f"🟢 **Queue Manager:** {len(queue_manager.workers)} ورکر آنلاین\n"
-        "🟢 **Downloader Engine:** yt-dlp + FFMPEG آماده به کار\n\n"
+        f"🟢 **Auto Cleanup:** فعال • آخرین پاک‌سازی: {last_clean}\n\n"
         "📊 **اطلاعات سیستم سرور:**\n"
         f"• پردازنده: {cpu}%\n"
         f"• رم در دسترس: {ram.available // (1024*1024)} MB\n"
         f"• مصرف رم: {ram.percent}%\n"
         f"• فضای آزاد دیسک: {disk.free // (1024*1024*1024)} GB\n"
+        f"• فایل‌های موقت دانلود: {tmp_count} مورد ({tmp_mb:.1f} MB)\n"
         f"• کارهای در صف دانلود: {queue_manager.queue.qsize()}"
     )
 
@@ -132,8 +148,9 @@ async def btn_admin_dashboard(message: Message):
 async def btn_admin_monitoring(message: Message):
     text = get_monitoring_text()
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔄 تازه‌سازی", callback_data="admin_monitoring")],
-        [InlineKeyboardButton(text="🔙 بازگشت", callback_data="admin_menu")]
+        [ikb_btn(text="🧹 پاک‌سازی فایل‌های موقت", callback_data="admin_cleanup_now", style="success")],
+        [ikb_btn(text="🔄 تازه‌سازی", callback_data="admin_monitoring", style="primary")],
+        [ikb_btn(text="🔙 بازگشت", callback_data="admin_menu")]
     ])
     await message.answer(text, reply_markup=kb, parse_mode="Markdown")
 
@@ -310,10 +327,23 @@ async def btn_switch_to_user_mode(message: Message, state: FSMContext):
 async def cb_admin_monitoring(callback: CallbackQuery):
     text = get_monitoring_text()
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔄 تازه‌سازی", callback_data="admin_monitoring")],
-        [InlineKeyboardButton(text="🔙 بازگشت", callback_data="admin_menu")]
+        [ikb_btn(text="🧹 پاک‌سازی فایل‌های موقت", callback_data="admin_cleanup_now", style="success")],
+        [ikb_btn(text="🔄 تازه‌سازی", callback_data="admin_monitoring", style="primary")],
+        [ikb_btn(text="🔙 بازگشت", callback_data="admin_menu")]
     ])
     await callback.message.edit_text(text, reply_markup=kb, parse_mode="Markdown")
+
+
+@router.callback_query(F.data == "admin_cleanup_now")
+async def cb_admin_cleanup_now(callback: CallbackQuery):
+    # Safe sweep: skip files younger than 60s when active jobs exist, else remove older than 5s
+    max_age = 300 if queue_manager.get_active_downloading_count() > 0 else 60
+    removed, freed = await cleanup_service.run_once(max_age_seconds=max_age)
+    await callback.answer(
+        f"🧹 پاک‌سازی انجام شد: {removed} مورد حذف ({freed / (1024 * 1024):.2f} MB آزاد شد).",
+        show_alert=True
+    )
+    await cb_admin_monitoring(callback)
 
 
 @router.callback_query(F.data == "admin_daily_report")
