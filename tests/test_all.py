@@ -670,7 +670,21 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
         self.assertIn("open_support", acc_cbs)
         self.assertGreaterEqual(len(help_kb.inline_keyboard), 2)
         self.assertGreaterEqual(len(plat_kb.inline_keyboard), 3)
-        self.assertGreaterEqual(len(admin_kb.inline_keyboard), 8)
+        self.assertEqual(len(admin_kb.inline_keyboard), 5)
+        from bot.utils.keyboards import get_admin_hub_keyboard
+        hub_cbs = {
+            b.callback_data
+            for h in ("users", "comms", "settings", "system")
+            for row in get_admin_hub_keyboard(h).inline_keyboard
+            for b in row if b.callback_data
+        }
+        for req_cb in (
+            "admin_users", "admin_groups", "admin_exemptions",
+            "admin_tickets", "admin_broadcast", "admin_channels", "admin_daily_report",
+            "admin_platforms", "admin_cookies", "admin_quota_settings", "admin_story_settings",
+            "admin_archive", "admin_backup", "admin_monitoring",
+        ):
+            self.assertIn(req_cb, hub_cbs)
         if _HAS_IKB_STYLE:
             styles = [b.style for row in help_kb.inline_keyboard for b in row if getattr(b, "style", None)]
             self.assertIn("primary", styles)

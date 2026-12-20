@@ -1,7 +1,7 @@
 import datetime
 from aiogram import Router, F, Bot
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardRemove
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
@@ -14,7 +14,7 @@ from bot.database import crud
 from bot.downloader.account_pool import account_pool
 from bot.downloader.instagram import NO_ACCOUNT_STORIES_MSG
 from bot.utils.keyboards import (
-    get_main_keyboard, get_admin_reply_keyboard, get_referral_keyboard,
+    get_main_keyboard, get_referral_keyboard,
     get_account_menu_keyboard, get_admin_main_keyboard,
     get_help_inline_keyboard, get_platforms_keyboard, get_ig_tools_keyboard,
     ikb_btn
@@ -32,7 +32,7 @@ router = Router(name="start_router")
 async def cmd_cancel(message: Message, state: FSMContext):
     await state.clear()
     is_adm = settings.is_admin(message.from_user.id)
-    kb = get_admin_reply_keyboard() if is_adm else get_main_keyboard()
+    kb = ReplyKeyboardRemove() if is_adm else get_main_keyboard()
     await safe_answer(
         message,
         "✅ عملیات جاری لغو شد.\nهر زمان خواستید لینک هر پلتفرم پشتیبانی‌شده یا آیدی پیج اینستاگرام را بفرستید.",
@@ -137,19 +137,17 @@ async def cmd_start(message: Message, state: FSMContext):
             except Exception:
                 pass  # Fall through to welcome screen
 
-    # AUTO-DETECT ADMIN
+    # AUTO-DETECT ADMIN (100% pure glass inline panel, zero sticky reply keyboard clutter!)
     if settings.is_admin(user_id):
+        rm_msg = await message.answer("👑 ...", reply_markup=ReplyKeyboardRemove())
+        try:
+            await rm_msg.delete()
+        except Exception:
+            pass
         await safe_answer(
             message,
-            "👑 **درود مدیر گرامی! به پنل مدیریت ربات دانلودچی خوش آمدید.**\n\n"
-            "ربات شما را به صورت خودکار به عنوان **مدیر کل** شناسایی کرد.\n"
-            "کیبورد ویژه مدیریت برای شما فعال شد تا با دکمه‌های کاربری تداخل نداشته باشد.\n\n"
-            "_(اگر قصد تست ربات به عنوان کاربر عادی را دارید، دکمه «🔄 رفتن به حالت کاربر» را بزنید)_",
-            reply_markup=get_admin_reply_keyboard()
-        )
-        await safe_answer(
-            message,
-            "⚡ **منوی اصلی پنل مدیریت:**",
+            "👑 **پنل مدیریت ربات دانلودچی**\n\n"
+            "بخش مورد نظر را از منوی شیشه‌ای زیر انتخاب کنید:",
             reply_markup=get_admin_main_keyboard()
         )
         return

@@ -2,13 +2,18 @@ import psutil
 from datetime import datetime
 from aiogram import Router, F, Bot
 from aiogram.filters import Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
+from aiogram.types import (
+    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
+    FSInputFile, ReplyKeyboardRemove
+)
 from aiogram.fsm.context import FSMContext
 
 from bot.config import settings
 from bot.database.session import get_db_session
 from bot.database import crud
-from bot.utils.keyboards import get_admin_main_keyboard, get_admin_reply_keyboard, get_main_keyboard, ikb_btn
+from bot.utils.keyboards import (
+    get_admin_main_keyboard, get_admin_hub_keyboard, get_main_keyboard, ikb_btn
+)
 from bot.utils.telegram_helpers import safe_answer, safe_md
 from bot.queue.manager import queue_manager
 from bot.downloader.account_pool import account_pool
@@ -102,16 +107,17 @@ def get_monitoring_text() -> str:
 @router.message(Command("admin"))
 async def cmd_admin(message: Message, state: FSMContext):
     await state.clear()
+    # Remove any lingering bottom reply keyboard so the admin panel stays 100% clean glass
+    rm_msg = await message.answer("👑 در حال باز کردن پنل شیشه‌ای مدیریت...", reply_markup=ReplyKeyboardRemove())
+    try:
+        await rm_msg.delete()
+    except Exception:
+        pass
     await message.answer(
-        "👑 **به پنل مدیریت ربات دانلودچی خوش آمدید.**\n\n"
-        "دکمه‌های مدیریتی در کیبورد پایین برای شما فعال هستند.\n"
-        "برای کارهای سریع می‌توانید از منوی شیشه‌ای زیر نیز استفاده فرمایید:",
-        reply_markup=get_admin_reply_keyboard(),
+        "👑 **پنل مدیریت ربات دانلودچی**\n\n"
+        "بخش مورد نظر را از منوی زیر انتخاب کنید:",
+        reply_markup=get_admin_main_keyboard(),
         parse_mode="Markdown"
-    )
-    await message.answer(
-        "⚡ **منوی دسترسی سریع ادمین:**",
-        reply_markup=get_admin_main_keyboard()
     )
 
 
@@ -120,9 +126,47 @@ async def cb_admin_menu(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.message.edit_text(
         "👑 **پنل مدیریت ربات دانلودچی**\n\n"
-        "لطفاً یکی از بخش‌های زیر را انتخاب کنید:",
-        reply_markup=get_admin_main_keyboard()
+        "بخش مورد نظر را از منوی زیر انتخاب کنید:",
+        reply_markup=get_admin_main_keyboard(),
+        parse_mode="Markdown"
     )
+
+
+_HUB_TITLES = {
+    "users": "👥 **مدیریت کاربران و گروه‌ها**\n\nیکی از بخش‌های زیر را انتخاب کنید:",
+    "comms": "💬 **پیام‌رسانی و پشتیبانی**\n\nیکی از بخش‌های زیر را انتخاب کنید:",
+    "settings": "⚙️ **تنظیمات ربات و پلتفرم‌ها**\n\nیکی از بخش‌های زیر را انتخاب کنید:",
+    "system": "🛠 **سیستم، آرشیو و سرور**\n\nیکی از بخش‌های زیر را انتخاب کنید:",
+}
+
+
+@router.callback_query(F.data.in_({"admin_hub_users", "admin_hub_comms", "admin_hub_settings", "admin_hub_system"}))
+async def cb_admin_hub(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    hub = callback.data.replace("admin_hub_", "", 1)
+    await callback.message.edit_text(
+        _HUB_TITLES[hub],
+        reply_markup=get_admin_hub_keyboard(hub),
+        parse_mode="Markdown"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin_switch_user")
+async def cb_admin_switch_user(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
+    await callback.message.answer(
+        "👤 **حالت کاربری فعال شد.**\n\n"
+        "حالا می‌توانید ربات را مثل کاربران عادی تست کنید.\n"
+        "برای بازگشت به پنل شیشه‌ای ادمین، `/admin` یا دکمه زیر را بزنید.",
+        reply_markup=get_main_keyboard(is_admin=True),
+        parse_mode="Markdown"
+    )
+    await callback.answer()
 
 
 @router.callback_query(F.data == "admin_dashboard")

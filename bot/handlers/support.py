@@ -1,13 +1,13 @@
 import logging
 from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardRemove
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 from bot.config import settings
 from bot.database.session import get_db_session
 from bot.database import crud
-from bot.utils.keyboards import get_main_keyboard, get_admin_reply_keyboard, ikb_btn
+from bot.utils.keyboards import get_main_keyboard, ikb_btn
 from bot.utils.telegram_helpers import safe_answer
 
 logger = logging.getLogger(__name__)
@@ -50,7 +50,7 @@ async def cb_open_support(callback: CallbackQuery, state: FSMContext):
 async def cancel_support(message: Message, state: FSMContext):
     await state.clear()
     is_adm = settings.is_admin(message.from_user.id)
-    reply_kb = get_admin_reply_keyboard() if is_adm else get_main_keyboard()
+    reply_kb = ReplyKeyboardRemove() if is_adm else get_main_keyboard()
     await message.answer("عملیات ارسال تیکت لغو شد.", reply_markup=reply_kb)
 
 @router.message(SupportState.waiting_for_message, F.text)
@@ -69,7 +69,7 @@ async def submit_support_message(message: Message, state: FSMContext, bot: Bot):
 
     await state.clear()
     is_adm = settings.is_admin(user.id)
-    reply_kb = get_admin_reply_keyboard() if is_adm else get_main_keyboard()
+    reply_kb = ReplyKeyboardRemove() if is_adm else get_main_keyboard()
     await message.answer(
         f"✅ پیام شما با موفقیت ثبت شد (شماره پیگیری: #{ticket.id}).\n"
         "پاسخ کارشناسان پشتیبانی به زودی از طریق همین ربات برای شما ارسال خواهد شد.",

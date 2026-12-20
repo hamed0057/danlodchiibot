@@ -5,7 +5,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery, Message, InlineKeyboardMarkup,
-    ReplyKeyboardMarkup, KeyboardButton, KeyboardButtonRequestChat,
+    ReplyKeyboardMarkup, ReplyKeyboardRemove, KeyboardButton, KeyboardButtonRequestChat,
 )
 
 from bot.config import settings
@@ -21,7 +21,7 @@ from bot.services.archive import (
     is_channel_in_cooldown, _clean_chat_id_text,
 )
 from bot.services.mtproto_uploader import mtproto_uploader, is_telethon_installed
-from bot.utils.keyboards import get_admin_reply_keyboard, ikb_btn
+from bot.utils.keyboards import ikb_btn
 from bot.utils.telegram_helpers import safe_answer, safe_edit, safe_md
 
 logger = logging.getLogger(__name__)
@@ -472,7 +472,7 @@ async def cb_arch_pick(callback: CallbackQuery, state: FSMContext):
 @router.message(ArchiveChannelState.waiting_backup, F.text == "/cancel")
 async def cancel_archive_pick(message: Message, state: FSMContext):
     await state.clear()
-    await safe_answer(message, "✅ انتخاب کانال لغو شد.", reply_markup=get_admin_reply_keyboard())
+    await safe_answer(message, "✅ انتخاب کانال لغو شد.", reply_markup=ReplyKeyboardRemove())
     text, kb = await _render_archive_panel()
     await safe_answer(message, text, reply_markup=kb)
 
@@ -540,7 +540,7 @@ async def handle_archive_channel_input(message: Message, state: FSMContext, bot:
         f"📢 نام: **{safe_md(title)}**\n"
         f"🆔 شناسه: `{resolved_id}`\n"
         f"🧪 وضعیت: {safe_md(status_msg)}",
-        reply_markup=get_admin_reply_keyboard(),
+        reply_markup=ReplyKeyboardRemove(),
     )
     text, kb = await _render_archive_panel()
     await safe_answer(message, text, reply_markup=kb)

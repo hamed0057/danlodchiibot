@@ -98,16 +98,11 @@ def get_ig_tools_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_admin_reply_keyboard() -> ReplyKeyboardMarkup:
-    """Dedicated color-coded persistent reply keyboard for bot administrators."""
-    kb = [
-        [kb_btn("👑 پنل مدیریت", style="primary"), kb_btn("📊 داشبورد و آمار")],
-        [kb_btn("👥 مدیریت کاربران"), kb_btn("📢 ارسال همگانی", style="success")],
-        [kb_btn("📢 کانال‌های اجباری"), kb_btn("💬 تیکت‌های پشتیبانی")],
-        [kb_btn("🍪 اکانت‌ها و کوکی‌ها"), kb_btn("⚙️ تنظیمات سهمیه")],
-        [kb_btn("📦 پشتیبان‌گیری سریع", style="success"), kb_btn("🖥️ وضعیت سرور")],
-        [kb_btn("🔄 رفتن به حالت کاربر (تست دانلود)", style="danger")]
-    ]
-    return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
+    """Deprecated compatibility stub — admin panel is now 100% glass (inline)."""
+    return ReplyKeyboardMarkup(
+        keyboard=[[kb_btn("👑 پنل مدیریت", style="primary")]],
+        resize_keyboard=True,
+    )
 
 
 def get_account_menu_keyboard() -> InlineKeyboardMarkup:
@@ -191,46 +186,74 @@ def get_force_join_keyboard(channels: List[MandatoryChannel]) -> InlineKeyboardM
 
 
 def get_admin_main_keyboard() -> InlineKeyboardMarkup:
-    """Main Admin Panel Color-Coded Inline Keyboard."""
+    """Clean, compact, 100% glass (inline) Admin Panel — fits cleanly on one screen (5 rows)."""
     kb = [
         [
-            ikb_btn("📊 داشبورد لحظه‌ای", callback_data="admin_dashboard", style="primary"),
-            ikb_btn("📅 گزارش روزانه", callback_data="admin_daily_report", style="primary")
+            ikb_btn("📊 داشبورد و آمار", callback_data="admin_dashboard", style="primary"),
+            ikb_btn("🧾 گزارش فعالیت‌ها", callback_data="admin_activity", style="primary"),
         ],
         [
-            ikb_btn("👥 کاربران", callback_data="admin_users"),
-            ikb_btn("🏢 گروه‌ها", callback_data="admin_groups")
+            ikb_btn("👀 استوری‌چک کاربران", callback_data="admin_story_monitors"),
+            ikb_btn("📂 آرشیو دانلودها", callback_data="admin_downloads"),
         ],
         [
-            ikb_btn("🛡 معافیت ۵۰۰ کانال", callback_data="admin_exemptions"),
-            ikb_btn("🍪 کوکی‌ها", callback_data="admin_cookies")
+            ikb_btn("👥 کاربران و گروه‌ها", callback_data="admin_hub_users"),
+            ikb_btn("💬 پیام و پشتیبانی", callback_data="admin_hub_comms"),
         ],
         [
-            ikb_btn("📢 ارسال همگانی", callback_data="admin_broadcast", style="success"),
-            ikb_btn("📢 کانال اجباری", callback_data="admin_channels")
+            ikb_btn("⚙️ تنظیمات ربات", callback_data="admin_hub_settings"),
+            ikb_btn("🛠 سیستم و سرور", callback_data="admin_hub_system"),
         ],
         [
-            ikb_btn("⚙️ تنظیم سهمیه", callback_data="admin_quota_settings"),
-            ikb_btn("🎬 تنظیم استوری", callback_data="admin_story_settings")
+            ikb_btn("👤 حالت کاربر", callback_data="admin_switch_user"),
+            ikb_btn("❌ بستن پنل", callback_data="admin_close", style="danger"),
         ],
-        [
-            ikb_btn("💬 تیکت‌ها", callback_data="admin_tickets"),
-            ikb_btn("📂 آرشیو دانلود", callback_data="admin_downloads")
-        ],
-        [
-            ikb_btn("👀 استوری‌چک کاربران", callback_data="admin_story_monitors", style="primary"),
-            ikb_btn("🧾 گزارش فعالیت‌ها", callback_data="admin_activity", style="primary")
-        ],
-        [
-            ikb_btn("🌐 مدیریت پلتفرم‌ها", callback_data="admin_platforms", style="primary"),
-            ikb_btn("🗄 کانال‌های آرشیو", callback_data="admin_archive", style="primary")
-        ],
-        [
-            ikb_btn("📦 بکاپ و بازیابی", callback_data="admin_backup", style="success"),
-            ikb_btn("🖥️ وضعیت سرور", callback_data="admin_monitoring")
-        ],
-        [
-            ikb_btn("❌ بستن پنل", callback_data="admin_close", style="danger")
-        ]
     ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+def get_admin_hub_keyboard(hub: str) -> InlineKeyboardMarkup:
+    """Sub-menu glass keyboards for categorized admin panel sections."""
+    hubs = {
+        "users": [
+            [
+                ikb_btn("👥 مدیریت کاربران", callback_data="admin_users", style="primary"),
+                ikb_btn("🏢 گروه‌ها", callback_data="admin_groups"),
+            ],
+            [
+                ikb_btn("🛡 درخواست‌های معافیت ۵۰۰ کانال", callback_data="admin_exemptions"),
+            ],
+        ],
+        "comms": [
+            [
+                ikb_btn("💬 تیکت‌های پشتیبانی", callback_data="admin_tickets", style="primary"),
+                ikb_btn("📢 ارسال همگانی", callback_data="admin_broadcast", style="success"),
+            ],
+            [
+                ikb_btn("📢 کانال‌های اجباری", callback_data="admin_channels"),
+                ikb_btn("📅 گزارش روزانه", callback_data="admin_daily_report"),
+            ],
+        ],
+        "settings": [
+            [
+                ikb_btn("🌐 مدیریت پلتفرم‌ها", callback_data="admin_platforms", style="primary"),
+                ikb_btn("🍪 اکانت‌ها و کوکی‌ها", callback_data="admin_cookies"),
+            ],
+            [
+                ikb_btn("⚙️ تنظیم سهمیه", callback_data="admin_quota_settings"),
+                ikb_btn("🎬 تنظیم استوری", callback_data="admin_story_settings"),
+            ],
+        ],
+        "system": [
+            [
+                ikb_btn("🗄 کانال‌های آرشیو و سقف ۲ گیگ", callback_data="admin_archive", style="primary"),
+            ],
+            [
+                ikb_btn("📦 بکاپ و بازیابی", callback_data="admin_backup", style="success"),
+                ikb_btn("🖥️ وضعیت سرور", callback_data="admin_monitoring"),
+            ],
+        ],
+    }
+    rows = list(hubs.get(hub, []))
+    rows.append([ikb_btn("🔙 بازگشت به پنل اصلی", callback_data="admin_menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
