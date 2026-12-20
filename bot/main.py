@@ -183,6 +183,11 @@ async def main():
         await daily_report_service.stop()
         await story_monitor_service.stop()
         await queue_manager.stop()
+        try:
+            from bot.services.mtproto_uploader import mtproto_uploader
+            await mtproto_uploader.stop()
+        except Exception:
+            pass
         await bot.session.close()
         logger.info("Shutdown completed.")
 

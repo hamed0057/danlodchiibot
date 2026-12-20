@@ -11,3 +11,4 @@ aiofiles>=24.1.0
 psutil>=6.0.0
 imageio-ffmpeg>=0.5.1
 mutagen>=1.47.0
+telethon>=1.36.0

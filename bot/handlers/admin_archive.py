@@ -20,6 +20,7 @@ from bot.services.archive import (
     is_auto_compress_enabled, toggle_auto_compress,
     is_channel_in_cooldown, _clean_chat_id_text,
 )
+from bot.services.mtproto_uploader import mtproto_uploader, is_telethon_installed
 from bot.utils.keyboards import get_admin_reply_keyboard, ikb_btn
 from bot.utils.telegram_helpers import safe_answer, safe_edit, safe_md
 
@@ -93,6 +94,8 @@ async def _render_archive_panel() -> tuple[str, InlineKeyboardMarkup]:
         b_line = "⚪ تنظیم نشده"
     if settings.LOCAL_BOT_API_URL:
         api_line = "🟢 Local Bot API فعال (تا ۲ گیگ)"
+    elif await mtproto_uploader.is_ready():
+        api_line = "🟢 MTProto فعال (تا ۲ گیگ بدون داکر!)"
     elif auto_comp:
         api_line = "🟡 استاندارد (فشرده‌سازی خودکار بالای ۵۰MB روشن)"
     else:
@@ -205,19 +208,26 @@ async def cb_arch_test(callback: CallbackQuery, bot: Bot):
 
 async def _render_api_2gb_panel() -> tuple[str, InlineKeyboardMarkup]:
     cfg = await get_telegram_api_config()
+    mt_ready = await mtproto_uploader.is_ready()
     api_id_str = f"🟢 `{cfg['api_id']}`" if cfg["api_id"] else "⚪ تنظیم نشده"
     api_hash_str = f"🟢 `{mask_secret(cfg['api_hash'])}`" if cfg["api_hash"] else "⚪ تنظیم نشده"
     local_url_str = f"🟢 `{cfg['local_api_url']}`" if cfg["local_api_url"] else "⚪ خاموش"
     comp_str = "🟢 روشن (بهینه‌سازی خودکار بالای ۵۰MB)" if cfg["auto_compress"] else "🔴 خاموش (ارسال مستقیم بدون فشرده‌سازی)"
+    if mt_ready:
+        mt_str = "🟢 فعال (آپلود خودکار تا ۲ گیگابایت بدون داکر و بدون exe!)"
+    elif not is_telethon_installed():
+        mt_str = "🔴 پکیج telethon نصب نیست"
+    else:
+        mt_str = "⚪ غیرفعال (کافیست API_ID و API_HASH را ثبت کنید)"
 
     text = (
         "🚀 **تنظیمات حجم، API و سقف ۲ گیگابایت**\n\n"
+        f"• **آپلودر MTProto (پیشنهادی):** {mt_str}\n"
         f"• **فشرده‌سازی خودکار (>50MB):** {comp_str}\n"
         f"• **API_ID:** {api_id_str}\n"
         f"• **API_HASH:** {api_hash_str}\n"
-        f"• **Local Bot API URL:** {local_url_str}\n\n"
-        "💡 *برای خاموش/روشن کردن فشرده‌سازی کافیست دکمه سبز/قرمز پایین را بزنید.*\n"
-        "📌 *برای راهنمای راه‌اندازی Local Bot API (سقف ۲ گیگ) دکمه «راهنمای نصب Local API» را بزنید.*"
+        f"• **Local Bot API URL (اختیاری):** {local_url_str}\n\n"
+        "💡 *فقط با ثبت `API_ID` و `API_HASH` همینجا، فایل‌های بالای ۵۰ مگابایت تا **۲ گیگابایت** خودکار بدون افت کیفیت و بدون نیاز به Docker یا exe آپلود می‌شوند!*"
     )
 
     rows = [
@@ -232,13 +242,17 @@ async def _render_api_2gb_panel() -> tuple[str, InlineKeyboardMarkup]:
             ikb_btn("✏️ تغییر API_ID" if cfg["api_id"] else "➕ ثبت API_ID", callback_data="api_set:id", style="primary"),
             ikb_btn("✏️ تغییر API_HASH" if cfg["api_hash"] else "➕ ثبت API_HASH", callback_data="api_set:hash", style="primary"),
         ],
-        [
-            ikb_btn(
-                "✏️ تغییر Local API URL" if cfg["local_api_url"] else "➕ ثبت Local API URL",
-                callback_data="api_set:url",
-            ),
-        ],
     ]
+    if mt_ready:
+        rows.append([
+            ikb_btn("🧪 تست MTProto (سقف ۲ گیگ)", callback_data="api_test_mtproto", style="success"),
+        ])
+    rows.append([
+        ikb_btn(
+            "✏️ تغییر Local API URL" if cfg["local_api_url"] else "➕ ثبت Local API URL (اختیاری)",
+            callback_data="api_set:url",
+        ),
+    ])
     if cfg["local_api_url"]:
         rows.append([
             ikb_btn("🧪 تست اتصال", callback_data="api_test_local"),
@@ -251,10 +265,16 @@ async def _render_api_2gb_panel() -> tuple[str, InlineKeyboardMarkup]:
         ])
 
     rows.append([
-        ikb_btn("📖 راهنمای نصب Local API", callback_data="api_local_guide", style="primary"),
+        ikb_btn("📖 راهنمای Local API", callback_data="api_local_guide", style="primary"),
         ikb_btn("🔙 بازگشت", callback_data="admin_archive"),
     ])
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data == "api_test_mtproto")
+async def cb_api_test_mtproto(callback: CallbackQuery):
+    ok, msg = await mtproto_uploader.test_connection()
+    await callback.answer(f"{'✅' if ok else '❌'} {msg}"[:190], show_alert=True)
 
 
 @router.callback_query(F.data == "arch_2gb_info")

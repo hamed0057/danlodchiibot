@@ -893,6 +893,98 @@ class BotIntegrationTestSuite(unittest.IsolatedAsyncioTestCase):
                 await set_archive_channel("backup", None, "")
 
 
+    async def test_16_mtproto_uploader(self):
+        """Test pure-Python MTProto 2GB uploader readiness, attributes, fallback, and empty file_id handling."""
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeVideo
+        from bot.services.mtproto_uploader import (
+            MTProtoUploader,
+            is_telethon_installed,
+            _build_media_attributes,
+            MTPROTO_MAX_BYTES,
+        )
+        from bot.queue.manager import DownloadQueueManager
+
+        # 1. Telethon library is installed & max cap is ~2 GB
+        self.assertTrue(is_telethon_installed())
+        self.assertGreater(MTPROTO_MAX_BYTES, 1_900_000_000)
+
+        # 2. _build_media_attributes builds streaming video & audio metadata
+        vid_item = SimpleNamespace(
+            media_type="video",
+            duration=125.4,
+            width=1080,
+            height=1920,
+            file_path=Path("clip.mp4"),
+            title=None,
+            performer=None,
+        )
+        v_attrs = _build_media_attributes(vid_item, send_as_file=False)
+        self.assertEqual(len(v_attrs), 1)
+        self.assertIsInstance(v_attrs[0], DocumentAttributeVideo)
+        self.assertTrue(v_attrs[0].supports_streaming)
+        self.assertEqual((v_attrs[0].duration, v_attrs[0].w, v_attrs[0].h), (125, 1080, 1920))
+        self.assertEqual(_build_media_attributes(vid_item, send_as_file=True), [])
+
+        aud_item = SimpleNamespace(
+            media_type="audio",
+            duration=210.2,
+            file_path=Path("song.mp3"),
+            title="Test Song",
+            performer="Test Artist",
+        )
+        a_attrs = _build_media_attributes(aud_item, send_as_file=False)
+        self.assertEqual(len(a_attrs), 1)
+        self.assertIsInstance(a_attrs[0], DocumentAttributeAudio)
+        self.assertEqual(a_attrs[0].duration, 210)
+        self.assertEqual(a_attrs[0].title, "Test Song")
+        self.assertEqual(a_attrs[0].performer, "Test Artist")
+
+        # 3. Readiness checks & graceful fallback when API_ID / API_HASH are missing
+        uploader = MTProtoUploader()
+        fake_cfg_empty = {"api_id": "", "api_hash": "", "local_api_url": ""}
+        fake_cfg_valid = {"api_id": "1234567", "api_hash": "a1b2c3d4e5f60718293a4b5c6d7e8f90", "local_api_url": ""}
+        orig_token = settings.BOT_TOKEN
+        try:
+            with patch("bot.services.mtproto_uploader.get_telegram_api_config", AsyncMock(return_value=fake_cfg_empty)):
+                self.assertFalse(await uploader.is_ready())
+                ok, recs = await uploader.upload_and_deliver_large(None, SimpleNamespace(), SimpleNamespace(), "reel:X")
+                self.assertFalse(ok)
+                self.assertEqual(recs, [])
+
+            settings.BOT_TOKEN = "123456:TESTTOKEN_FORMAT"
+            with patch("bot.services.mtproto_uploader.get_telegram_api_config", AsyncMock(return_value=fake_cfg_valid)):
+                self.assertTrue(await uploader.is_ready())
+
+            # Invalid API_HASH length rejected
+            fake_cfg_bad = {"api_id": "1234567", "api_hash": "short", "local_api_url": ""}
+            with patch("bot.services.mtproto_uploader.get_telegram_api_config", AsyncMock(return_value=fake_cfg_bad)):
+                self.assertFalse(await uploader.is_ready())
+        finally:
+            settings.BOT_TOKEN = orig_token
+
+        # 4. _send_cached_media returns False cleanly for empty file_id (MTProto archive records)
+        qm = DownloadQueueManager()
+        qm.bot = object()
+        fake_job = SimpleNamespace(
+            chat_id=123,
+            content_type="reel",
+            media_format="video",
+            send_as_file=False,
+            include_caption=True,
+            shortcode="BIG1",
+        )
+        fake_archived = SimpleNamespace(
+            media_data_json='[{"type": "video", "file_id": "", "file_size": 70000000}]',
+            caption="Big MTProto Video",
+            content_type="reel",
+            audio_file_id=None,
+        )
+        self.assertFalse(await qm._send_cached_media(fake_job, fake_archived))
+
+
 if __name__ == "__main__":
     unittest.main()
 

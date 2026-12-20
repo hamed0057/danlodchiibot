@@ -20,6 +20,7 @@ from bot.downloader.account_pool import account_pool
 from bot.downloader.audio import extract_audio_from_video
 from bot.downloader.video_optimizer import compress_video_under_limit, TELEGRAM_MAX_STANDARD_BYTES
 from bot.services.archive import archive_and_mirror_upload, copy_from_archive_failover, is_auto_compress_enabled
+from bot.services.mtproto_uploader import mtproto_uploader
 from bot.utils.keyboards import ikb_btn
 from bot.utils.telegram_helpers import safe_chat_action, strip_md
 
@@ -350,76 +351,107 @@ class DownloadQueueManager:
                 result.cleanup()
             return
 
-        # 3.5 Auto-compress oversized videos (>48.5 MB) when Local Bot API Server is not enabled & toggle is ON
+        # 3.5 Handle oversized files (>48.5 MB) when Local Bot API Server is not enabled:
+        # Priority 1: In-process MTProto Uploader (up to 2 GB, zero compression, zero Docker!)
+        # Priority 2: Automatic FFmpeg smart compression under 48.5 MB (if toggle is ON)
+        mtproto_delivered = False
+        mtproto_records: List[Dict] = []
         if not settings.LOCAL_BOT_API_URL and result.items:
-            oversized_videos = [
+            oversized_items = [
                 it for it in result.items
-                if it.media_type == 'video' and it.file_path and it.file_path.exists()
-                and it.file_size > TELEGRAM_MAX_STANDARD_BYTES
+                if it.file_path and it.file_path.exists() and it.file_size > TELEGRAM_MAX_STANDARD_BYTES
             ]
-            if oversized_videos:
-                if await is_auto_compress_enabled():
-                    for it in oversized_videos:
-                        mb = it.file_size / (1024 * 1024)
-                        await self._update_job_status(
-                            job,
-                            f"🗜 حجم ویدیو {mb:.0f} مگابایت است؛ در حال بهینه‌سازی خودکار برای ارسال بدون محدودیت..."
-                        )
-                        orig_name = it.file_name
-                        compressed = await compress_video_under_limit(
-                            it.file_path, known_duration=it.duration
-                        )
-                        if compressed and compressed.exists():
-                            it.file_path = compressed
-                            it.file_name = orig_name if orig_name.lower().endswith(".mp4") else f"{it.file_path.stem.replace('_tg48', '')}.mp4"
-                            it.file_size = compressed.stat().st_size
-                else:
-                    logger.info(f"Skipping compression for job {job.job_id} (auto_compress_50mb is OFF).")
+            if oversized_items:
+                if await mtproto_uploader.is_ready():
+                    max_mb = max(it.file_size for it in oversized_items) / (1024 * 1024)
+                    await self._update_job_status(
+                        job,
+                        f"🚀 حجم فایل {max_mb:.0f} مگابایت است؛ در حال آپلود مستقیم تا سقف ۲ گیگابایت (بدون افت کیفیت)..."
+                    )
+                    include_cap = getattr(job, 'include_caption', True)
+                    u_cap = _format_caption(result.caption) if include_cap else ""
+                    has_cap = bool(result.caption and result.caption.strip())
+                    has_vid = any(it.media_type == 'video' for it in result.items)
+                    u_kb = self._build_media_keyboard(
+                        job,
+                        has_audio=(has_vid and len(result.items) == 1),
+                        has_caption=has_cap,
+                        is_file=getattr(job, 'send_as_file', False),
+                        target_shortcode=job.shortcode,
+                    )
+                    mtproto_delivered, mtproto_records = await mtproto_uploader.upload_and_deliver_large(
+                        self.bot, job, result, cache_key, user_caption=u_cap, reply_markup=u_kb
+                    )
+
+                if not mtproto_delivered:
+                    oversized_videos = [it for it in oversized_items if it.media_type == 'video']
+                    if oversized_videos:
+                        if await is_auto_compress_enabled():
+                            for it in oversized_videos:
+                                mb = it.file_size / (1024 * 1024)
+                                await self._update_job_status(
+                                    job,
+                                    f"🗜 حجم ویدیو {mb:.0f} مگابایت است؛ در حال بهینه‌سازی خودکار برای ارسال..."
+                                )
+                                orig_name = it.file_name
+                                compressed = await compress_video_under_limit(
+                                    it.file_path, known_duration=it.duration
+                                )
+                                if compressed and compressed.exists():
+                                    it.file_path = compressed
+                                    it.file_name = orig_name if orig_name.lower().endswith(".mp4") else f"{it.file_path.stem.replace('_tg48', '')}.mp4"
+                                    it.file_size = compressed.stat().st_size
+                        else:
+                            logger.info(f"Skipping compression for job {job.job_id} (auto_compress_50mb is OFF).")
 
         # 4. Upload and deliver (Archive-first: upload ONCE to Primary + mirror to Backup, then send via file_id!)
         job.status = JobStatus.SENDING
-        first_media_type = result.items[0].media_type if result.items else ""
-        upload_action = (
-            "upload_document" if getattr(job, 'send_as_file', False)
-            else ("upload_audio" if first_media_type == 'audio'
-            else ("upload_photo" if first_media_type == 'photo' else "upload_video"))
-        )
-        await safe_chat_action(self.bot, job.chat_id, upload_action)
-        await self._update_job_status(
-            job,
-            "📤 دریافت شد! در حال آپلود و ارسال فایل برای شما..."
-        )
+        if not mtproto_delivered:
+            first_media_type = result.items[0].media_type if result.items else ""
+            upload_action = (
+                "upload_document" if getattr(job, 'send_as_file', False)
+                else ("upload_audio" if first_media_type == 'audio'
+                else ("upload_photo" if first_media_type == 'photo' else "upload_video"))
+            )
+            await safe_chat_action(self.bot, job.chat_id, upload_action)
+            await self._update_job_status(
+                job,
+                "📤 دریافت شد! در حال آپلود و ارسال فایل برای شما..."
+            )
 
         try:
-            media_records = None
-            # Upload once to Primary Archive Channel + mirror to Backup Channel (zero extra bandwidth!)
-            archived_records = await archive_and_mirror_upload(self.bot, job, result, cache_key)
-            if archived_records:
-                class _TempCachedView:
-                    def __init__(self, r_list, cap, ctype):
-                        self.media_data_json = json.dumps(r_list, ensure_ascii=False)
-                        self.caption = cap
-                        self.content_type = ctype
-                        self.audio_file_id = next((m["file_id"] for m in r_list if m.get("type") == "audio"), None)
+            if mtproto_delivered:
+                media_records = mtproto_records
+            else:
+                media_records = None
+                # Upload once to Primary Archive Channel + mirror to Backup Channel (zero extra bandwidth!)
+                archived_records = await archive_and_mirror_upload(self.bot, job, result, cache_key)
+                if archived_records:
+                    class _TempCachedView:
+                        def __init__(self, r_list, cap, ctype):
+                            self.media_data_json = json.dumps(r_list, ensure_ascii=False)
+                            self.caption = cap
+                            self.content_type = ctype
+                            self.audio_file_id = next((m["file_id"] for m in r_list if m.get("type") == "audio"), None)
 
-                temp_view = _TempCachedView(archived_records, result.caption, result.content_type)
-                if await self._send_cached_media(job, temp_view):
-                    media_records = archived_records
+                    temp_view = _TempCachedView(archived_records, result.caption, result.content_type)
+                    if await self._send_cached_media(job, temp_view):
+                        media_records = archived_records
 
-            if not media_records:
-                media_records = await self._send_downloaded_result(job, result)
+                if not media_records:
+                    media_records = await self._send_downloaded_result(job, result)
 
             job.status = JobStatus.COMPLETED
             # Track whether result had video items (for audio extraction button)
             job.has_video = any(r.get('type') == 'video' for r in media_records)
 
-            # 5. Cache to DB (only if cache_key is valid and cacheable)
+            # 5. Cache to DB (skip MediaCache when file_id is empty, e.g. MTProto archive copy_message entries)
             async with get_db_session() as session:
                 total_size = sum(it.file_size for it in result.items)
                 first_file_id = media_records[0].get('file_id') if media_records else None
                 audio_file_id = next((m['file_id'] for m in media_records if m.get('type') == 'audio'), None)
 
-                if cache_key:
+                if cache_key and first_file_id:
                     ttl_sec = settings.STORY_CACHE_TTL_SECONDS if result.content_type == 'story' else settings.CACHE_TTL_SECONDS
                     cache_content_type = 'document' if getattr(job, 'send_as_file', False) else result.content_type
                     await crud.save_media_cache(
@@ -593,7 +625,12 @@ class DownloadQueueManager:
             if fmt == 'both' and not (cached.audio_file_id or any(m.get('type') == 'audio' for m in media_items)):
                 return False  # Both requested but audio not cached → redownload to get audio
 
-            video_items = [m for m in media_items if m.get('type') in ('video', 'photo', 'document')]
+            video_items = [
+                m for m in media_items
+                if m.get('type') in ('video', 'photo', 'document') and m.get('file_id')
+            ]
+            if not video_items:
+                return False
 
             if len(video_items) > 1:
                 CHUNK_SIZE = 10
